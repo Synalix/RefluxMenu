@@ -1,0 +1,63 @@
+# Builds and publishes a release when a tag like v1.2.3 is pushed.
+# The tag must match REFLUX_APP_VERSION in src/app_config.h.
+# Only plain vX.Y.Z tags publish. Dev builds are never published here (they go to a private repo).
+name: Release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check tag matches APP_VERSION
+        shell: pwsh
+        run: |
+          $tag = ("${{ github.ref_name }}".TrimStart('v') -split '-')[0]
+          $m = Select-String -Path src/app_config.h -Pattern '#define\s+REFLUX_APP_VERSION\s+"([^"]+)"'
+          $ver = $m.Matches[0].Groups[1].Value
+          if ($ver -ne $tag) { throw "Tag v$tag does not match APP_VERSION $ver" }
+
+      - name: Build
+        shell: cmd
+        run: build.bat
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $v = "${{ github.ref_name }}"
+          # GitHub shows a SHA-256 for every release file, and the in-app updater checks it,
+          # so no separate checksum files are published.
+          New-Item -ItemType Directory dist | Out-Null
+          # The in-game updater takes RefluxCore.dll; the launcher updates itself from all three files.
+          Copy-Item build/RefluxCore.dll, build/RefluxMenu.exe, build/version.dll dist/
+          $zipDir = "RefluxMenu-$v"
+          New-Item -ItemType Directory $zipDir | Out-Null
+          Copy-Item build/RefluxMenu.exe, build/RefluxCore.dll, build/version.dll, README.md, LICENSE $zipDir -ErrorAction SilentlyContinue
+          Compress-Archive -Path "$zipDir/*" -DestinationPath "dist/RefluxMenu-$v.zip"
+
+      - name: Release notes from CHANGELOG.md
+        shell: pwsh
+        run: |
+          $v = ("${{ github.ref_name }}".TrimStart('v') -split '-')[0]
+          $lines = Get-Content CHANGELOG.md
+          $start = ($lines | Select-String -Pattern "^## \[?v?$([regex]::Escape($v))\]?" | Select-Object -First 1).LineNumber
+          if ($start) {
+            $rest = $lines[$start..($lines.Count - 1)]
+            $end = ($rest | Select-String -Pattern '^## ' | Select-Object -First 1).LineNumber
+            $notes = if ($end) { $rest[0..($end - 2)] } else { $rest }
+          } else { $notes = @("See the commit history for changes.") }
+          $notes | Set-Content notes.md
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          gh release create "${{ github.ref_name }}" dist/* --title "RefluxMenu ${{ github.ref_name }}" --notes-file notes.md

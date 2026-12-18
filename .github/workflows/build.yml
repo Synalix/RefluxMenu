@@ -1,0 +1,45 @@
+# Checks that every push and pull request builds without warnings,
+# and that every offsets file is valid.
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        shell: pwsh
+        run: |
+          $out = cmd /c build.bat 2>&1
+          $out
+          if ($LASTEXITCODE -ne 0) { throw "build failed" }
+          if ($out -match 'warning C\d+') { throw "build has warnings" }
+
+      - name: Build (dev profile)
+        shell: pwsh
+        run: |
+          $out = cmd /c build.bat dev 2>&1
+          $out
+          if ($LASTEXITCODE -ne 0) { throw "dev build failed" }
+          if ($out -match 'warning C\d+') { throw "dev build has warnings" }
+
+      - name: Validate offsets files
+        shell: pwsh
+        run: |
+          $keys = 'rvaRunManager','rvaMatchManager','rvaFNamePool','runOff1','runOff2','runOff3',
+                  'saveMirrorOff','matchOff1','matchOff2','playerFighterOff','femmeFighterOff','intoxCompOff'
+          foreach ($f in Get-ChildItem offsets -Filter *.json) {
+            $j = Get-Content $f.FullName -Raw | ConvertFrom-Json
+            if ($j.gameBuild -ne $f.BaseName) { throw "$($f.Name): gameBuild must equal the file name" }
+            if (-not ($j.offsetsVersion -is [int] -or $j.offsetsVersion -is [long]) -or $j.offsetsVersion -lt 1) { throw "$($f.Name): offsetsVersion must be a whole number >= 1" }
+            foreach ($k in $keys) {
+              if ($j.$k -notmatch '^0x[0-9A-Fa-f]+$') { throw "$($f.Name): $k must be a hex string like 0x1A2B" }
+            }
+            "$($f.Name) OK"
+          }

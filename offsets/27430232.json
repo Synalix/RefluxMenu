@@ -1,0 +1,17 @@
+{
+  "schemaVersion": "1.0.2",
+  "gameBuild": "27430232",
+  "offsetsVersion": 1,
+  "rvaRunManager": "0x89A1348",
+  "rvaMatchManager": "0x899E630",
+  "rvaFNamePool": "0x884DB10",
+  "runOff1": "0x13D8",
+  "runOff2": "0x108",
+  "runOff3": "0xB0",
+  "saveMirrorOff": "0x3D8",
+  "matchOff1": "0x9F0",
+  "matchOff2": "0x398",
+  "playerFighterOff": "0xB0",
+  "femmeFighterOff": "0xB8",
+  "intoxCompOff": "0x340"
+}

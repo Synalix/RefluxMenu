@@ -1,0 +1,11 @@
+# Build outputs
+build/
+dist/
+*.obj
+*.exp
+*.lib
+*.pdb
+*.ilk
+*.tmp
+build-dev/
+dist-dev/
