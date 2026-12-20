@@ -35,12 +35,29 @@ jobs:
           # GitHub shows a SHA-256 for every release file, and the in-app updater checks it,
           # so no separate checksum files are published.
           New-Item -ItemType Directory dist | Out-Null
-          # The in-game updater takes RefluxCore.dll; the launcher updates itself from all three files.
-          Copy-Item build/RefluxCore.dll, build/RefluxMenu.exe, build/version.dll dist/
-          $zipDir = "RefluxMenu-$v"
-          New-Item -ItemType Directory $zipDir | Out-Null
-          Copy-Item build/RefluxMenu.exe, build/RefluxCore.dll, build/version.dll, README.md, LICENSE $zipDir -ErrorAction SilentlyContinue
-          Compress-Archive -Path "$zipDir/*" -DestinationPath "dist/RefluxMenu-$v.zip"
+          # Players download RefluxMenu.exe only: RefluxCore.dll and version.dll are built into it, and
+          # both updaters of v1.1.0+ use it. The loose DLLs stay attached because v1.0.x updaters
+          # download them (in-game: RefluxCore.dll; launcher: all three). Never drop them.
+          Copy-Item build/RefluxMenu.exe, build/RefluxCore.dll, build/version.dll dist/
+          # Refuse to publish an exe that doesn't carry both DLLs byte for byte.
+          Add-Type -TypeDefinition @"
+          public static class ByteFind {
+              public static int Find(byte[] h, byte[] n) {
+                  for (int i = 0; i + n.Length <= h.Length; i++) {
+                      if (h[i] != n[0]) continue;
+                      int j = 1;
+                      while (j < n.Length && h[i + j] == n[j]) j++;
+                      if (j == n.Length) return i;
+                  }
+                  return -1;
+              }
+          }
+          "@
+          $exe = [IO.File]::ReadAllBytes((Resolve-Path "build/RefluxMenu.exe").Path)
+          foreach ($f in "build/RefluxCore.dll", "build/version.dll") {
+            $dll = [IO.File]::ReadAllBytes((Resolve-Path $f).Path)
+            if ([ByteFind]::Find($exe, $dll) -lt 0) { throw "$f is not embedded in RefluxMenu.exe" }
+          }
 
       - name: Release notes from CHANGELOG.md
         shell: pwsh

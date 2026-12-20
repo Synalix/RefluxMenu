@@ -3,6 +3,16 @@
 Offsets updates for new game patches are not listed here. They're published in the
 [`offsets/`](offsets) folder and the menu downloads them on its own.
 
+## v1.1.0
+
+- **One file to download.** `RefluxMenu.exe` now has everything built in: no zip, nothing to unzip.
+  Put it anywhere and run it.
+- **Simpler, safer updates.** The launcher and the in-game menu both update from that one file. It's
+  checked before use (download checksum, version, and both parts inside it), and if anything doesn't
+  match, your current version stays as it is.
+- Updating from v1.0.x works as usual, from the launcher or in the game. The launcher tidies up the
+  old `RefluxCore.dll` and `version.dll` that the zip left next to it.
+
 ## v1.0.1
 
 Safety fixes for save editing and save backups. Update recommended.

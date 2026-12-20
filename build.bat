@@ -32,20 +32,13 @@ echo [1/4] Compiling shared overlay_ui.obj...
 cl /nologo /c /O2 /MT /EHsc /utf-8 /std:c++17 /W3 /DNOMINMAX /DUNICODE /D_UNICODE %PROF% "%~dp0src\overlay_ui.cpp" /Fo:"overlay_ui.obj"
 if errorlevel 1 ( popd & exit /b 1 )
 
-echo [2/4] Building RefluxMenu.exe (Launcher + Safe External Attach)...
-rc /nologo /fo "RefluxMenu.res" "%~dp0src\app.rc"
-if errorlevel 1 ( popd & exit /b 1 )
-cl /nologo /O2 /MT /EHsc /utf-8 /std:c++17 /W3 /DNOMINMAX /DUNICODE /D_UNICODE %PROF% "%~dp0src\main_launcher.cpp" overlay_ui.obj ^
-    /Fe:"%EXE%" /link %LNK% /SUBSYSTEM:WINDOWS RefluxMenu.res user32.lib gdi32.lib d2d1.lib dwrite.lib shell32.lib ole32.lib winhttp.lib
-if errorlevel 1 ( popd & exit /b 1 )
-
-echo [3/4] Building RefluxCore.dll (Swappable In-Game Core + UE5 Reflection + Updater)...
+echo [2/4] Building RefluxCore.dll (Swappable In-Game Core + UE5 Reflection + Updater)...
 cl /nologo /O2 /MT /EHsc /utf-8 /std:c++17 /W3 /DNOMINMAX /DUNICODE /D_UNICODE %PROF% /LD ^
     "%~dp0src\core_entry.cpp" overlay_ui.obj ^
     /Fe:"RefluxCore.dll" /link %LNK% user32.lib gdi32.lib d2d1.lib dwrite.lib shell32.lib ole32.lib winhttp.lib
 if errorlevel 1 ( popd & exit /b 1 )
 
-echo [4/4] Building version.dll (Tiny Permanent Proxy + Self-Healing Loader Stub)...
+echo [3/4] Building version.dll (Tiny Permanent Proxy + Self-Healing Loader Stub)...
 ml64 /nologo /c /Fo"version_trampolines.obj" "%~dp0src\version_proxy.asm"
 if errorlevel 1 ( popd & exit /b 1 )
 
@@ -54,6 +47,13 @@ cl /nologo /O2 /MT /EHsc /utf-8 /std:c++17 /W3 /DNOMINMAX /DUNICODE /D_UNICODE %
     /Fe:"version.dll" /link %LNK% /DEF:"%~dp0src\version.def" user32.lib shell32.lib ole32.lib
 if errorlevel 1 ( popd & exit /b 1 )
 
+echo [4/4] Building %EXE% (Launcher, with RefluxCore.dll and version.dll built in)...
+rc /nologo /fo "RefluxMenu.res" "%~dp0src\app.rc"
+if errorlevel 1 ( popd & exit /b 1 )
+cl /nologo /O2 /MT /EHsc /utf-8 /std:c++17 /W3 /DNOMINMAX /DUNICODE /D_UNICODE %PROF% "%~dp0src\main_launcher.cpp" overlay_ui.obj ^
+    /Fe:"%EXE%" /link %LNK% /SUBSYSTEM:WINDOWS RefluxMenu.res user32.lib gdi32.lib d2d1.lib dwrite.lib shell32.lib ole32.lib winhttp.lib
+if errorlevel 1 ( popd & exit /b 1 )
+
 popd
-echo [OK] Built %EXE%, RefluxCore.dll, and version.dll (stub) in %OUT%\
+echo [OK] Built %EXE% (single file, DLLs inside) plus RefluxCore.dll and version.dll in %OUT%\
 exit /b 0

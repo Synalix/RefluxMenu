@@ -34,7 +34,8 @@ something risky, and jump back to it in a couple of seconds.
 
 ## Getting started
 
-1. Download the latest `RefluxMenu-vX.Y.Z.zip` from [Releases](../../releases) and unzip it anywhere.
+1. Download `RefluxMenu.exe` from the latest [release](../../releases/latest) and put it anywhere. It's
+   the only file you need: the other files on the release page are used by the built-in updater.
 2. Run `RefluxMenu.exe` and pick one:
    - **Install Auto-Start**: the menu opens by itself every time you start the game.
    - **Attach Now**: start the game first, then click this. Nothing gets installed.
@@ -141,7 +142,8 @@ cd RefluxMenu
 .\build.bat
 ```
 
-The `build` folder ends up with `RefluxMenu.exe`, `RefluxCore.dll` and `version.dll`.
+The `build` folder ends up with `RefluxMenu.exe`, which already contains `RefluxCore.dll` and `version.dll`
+(they're also left next to it, separately).
 
 `.\build.bat dev` makes a dev build in `build-dev` instead. It has debug symbols, shows a **DEV**
 badge, and never updates itself from GitHub.

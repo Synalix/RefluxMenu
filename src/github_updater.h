@@ -25,7 +25,7 @@ enum class UpdateStatus {
     Downloading,
     StagedReady,
     Error,
-    LauncherUpdating,   // launcher mode: downloading + swapping RefluxMenu.exe / RefluxCore.dll / version.dll
+    LauncherUpdating,   // launcher mode: downloading + swapping RefluxMenu.exe (it carries both DLLs)
     LauncherReady       // launcher files replaced: restart the launcher
 };
 
@@ -34,8 +34,8 @@ struct UpdateInfo {
     std::string latestVersion;
     std::string dllUrl;
     std::string dllSha256;   // expected hash, from the asset's "digest" field in the release JSON
-    std::string exeUrl, exeSha256;    // RefluxMenu.exe (launcher self-update)
-    std::string stubUrl, stubSha256;  // version.dll stub shipped next to the launcher
+    std::string exeUrl, exeSha256;    // RefluxMenu.exe: the one file both updaters use (DLLs inside)
+    std::string stubUrl, stubSha256;  // loose version.dll, still published for 1.0.x updaters
     std::string offsetsUrl;
     std::string repo;
     std::wstring statusText;
@@ -102,19 +102,14 @@ public:
                 exeUrl.clear();
                 stubUrl.clear();
             }
-            if (dllUrl.empty()) {
-                SetError(L"Release v" + Utf8ToWide(tag) + L" missing RefluxCore.dll asset");
-                return;
-            }
-            // GitHub computes a SHA-256 for every release asset and lists it as "digest".
-            if (dllSha.empty()) {
-                SetError(L"Release v" + Utf8ToWide(tag) + L" has no SHA-256 digest for RefluxCore.dll");
-                return;
-            }
-            // Only accept assets attached to this repo's own releases.
-            if (!IsRepoAssetUrl(dllUrl, repo) ||
-                (!offUrl.empty() && !IsRepoAssetUrl(offUrl, repo))) {
-                SetError(L"Release asset URL is not from this repository");
+            // GitHub computes a SHA-256 for every release asset and lists it as "digest". An asset
+            // without one, or not attached to this repo's own releases, is never used.
+            if (exeSha.empty() || exeUrl.empty()) { exeUrl.clear(); exeSha.clear(); }
+            if (dllSha.empty() || (!dllUrl.empty() && !IsRepoAssetUrl(dllUrl, repo))) { dllUrl.clear(); dllSha.clear(); }
+            if (!offUrl.empty() && !IsRepoAssetUrl(offUrl, repo)) offUrl.clear();
+            // RefluxMenu.exe carries both DLLs; the loose RefluxCore.dll is only a fallback.
+            if (exeUrl.empty() && dllUrl.empty()) {
+                SetError(L"Release v" + Utf8ToWide(tag) + L" has no verifiable RefluxMenu.exe or RefluxCore.dll");
                 return;
             }
 
@@ -133,48 +128,46 @@ public:
         }).detach();
     }
 
+    // In-game update: takes RefluxCore.dll out of the release's RefluxMenu.exe (or, for releases
+    // without one, the loose RefluxCore.dll), verifies it, and stages it for the next launch.
     void StartDownloadAsync() {
-        std::string ver, dllUrl, expected, offUrl;
+        UpdateInfo i;
         {
             std::lock_guard<std::mutex> lk(mu_);
-            if (info_.status != UpdateStatus::UpdateAvailable || info_.dllUrl.empty() || info_.dllSha256.empty()) return;
+            if (info_.status != UpdateStatus::UpdateAvailable || (info_.exeUrl.empty() && info_.dllUrl.empty())) return;
             info_.status = UpdateStatus::Downloading;
             info_.statusText = L"Downloading v" + Utf8ToWide(info_.latestVersion) + L"...";
-            ver = info_.latestVersion;
-            dllUrl = info_.dllUrl;
-            expected = info_.dllSha256;
-            offUrl = info_.offsetsUrl;
+            i = info_;
         }
 
-        std::thread([this, ver, dllUrl, expected, offUrl]() {
-            std::wstring partPath = GetStagedCoreDllPath() + L".part";
-            std::string bytes;
-            if (!HttpGetToString(Utf8ToWide(dllUrl), bytes) || bytes.size() < 4096 ||
-                bytes[0] != 'M' || bytes[1] != 'Z') {
-                SetError(L"Download failed or invalid DLL");
+        std::thread([this, i]() {
+            const std::string& ver = i.latestVersion;
+            std::string core;
+            std::wstring why;
+            if (!i.exeUrl.empty()) {
+                std::string exe;
+                if (!DownloadVerified(i.exeUrl, i.exeSha256, "RefluxMenu", ver, exe, why)) { SetError(L"Update: " + why); return; }
+                if (!CoreFromExeBytes(exe, core)) { SetError(L"Update: RefluxMenu.exe has no usable RefluxCore.dll inside"); return; }
+            } else if (!DownloadVerified(i.dllUrl, i.dllSha256, nullptr, ver, core, why)) {
+                SetError(L"Update: " + why);
                 return;
             }
-            // Verify GitHub's SHA-256 before the DLL can ever be loaded into the game.
-            std::string actual = Sha256Hex(bytes);
-            if (expected.empty() || actual.empty() || expected != actual) {
-                SetError(L"Checksum mismatch: update rejected");
-                return;
-            }
-            // The file must really be the version the release claims (never an older core).
-            if (FindEmbeddedVersion(bytes, "RefluxCore") != ver) {
+            // The core must really be the version the release claims (never an older core).
+            if (!LooksLikePe(core) || FindEmbeddedVersion(core, "RefluxCore") != ver) {
                 SetError(L"Downloaded RefluxCore.dll is not v" + Utf8ToWide(ver) + L": update rejected");
                 return;
             }
-            if (!WriteTextFile(partPath, bytes) ||
+            std::wstring partPath = GetStagedCoreDllPath() + L".part";
+            if (!WriteTextFile(partPath, core) ||
                 !MoveFileExW(partPath.c_str(), GetStagedCoreDllPath().c_str(), MOVEFILE_REPLACE_EXISTING)) {
                 DeleteFileW(partPath.c_str());
                 SetError(L"Could not write staged update");
                 return;
             }
 
-            if (!offUrl.empty()) {
+            if (!i.offsetsUrl.empty()) {
                 std::string offJson;
-                if (HttpGetToString(Utf8ToWide(offUrl), offJson) && offJson.find("rvaRunManager") != std::string::npos) {
+                if (HttpGetToString(Utf8ToWide(i.offsetsUrl), offJson) && offJson.find("rvaRunManager") != std::string::npos) {
                     WriteTextFile(GetStagedOffsetsPath(), offJson);
                 }
             }
@@ -192,16 +185,16 @@ public:
         }).detach();
     }
 
-    // True when the release offers everything the launcher needs to replace itself.
+    // True when the release offers what the launcher needs to replace itself: RefluxMenu.exe
+    // with a SHA-256 (both DLLs are inside it).
     static bool HasLauncherAssets(const UpdateInfo& i) {
-        return !i.exeUrl.empty() && !i.exeSha256.empty() && !i.dllUrl.empty() && !i.dllSha256.empty() &&
-               !i.stubUrl.empty() && !i.stubSha256.empty();
+        return !i.exeUrl.empty() && !i.exeSha256.empty();
     }
 
-    // Launcher self-update: downloads RefluxMenu.exe, RefluxCore.dll and version.dll, verifies
-    // each SHA-256 and the version stamped inside the exe and core, then swaps them into the
-    // launcher's folder (the running exe is renamed to .old, which Windows allows). Any failure
-    // puts the old files back. On success the status becomes LauncherReady: restart the exe.
+    // Launcher self-update: downloads RefluxMenu.exe, verifies its SHA-256, its version stamp and
+    // the two DLLs inside it, then swaps it in (the running exe is renamed to .old, which Windows
+    // allows). Any failure keeps the current exe. Loose DLLs left next to the exe by the old zip
+    // download are moved aside: the new exe doesn't use them. On success: LauncherReady.
     void StartLauncherUpdateAsync(const std::wstring& exePath) {
         UpdateInfo i;
         {
@@ -213,55 +206,48 @@ public:
         }
         std::thread([this, i, exePath]() {
             const std::string& ver = i.latestVersion;
-            struct Part { std::string url, sha, stamp; std::wstring name; std::string bytes; };
-            std::wstring dir = exePath.substr(0, exePath.find_last_of(L"\\/"));
-            std::wstring exeName = exePath.substr(dir.size() + 1);
-            std::vector<Part> parts = {
-                { i.exeUrl,  i.exeSha256,  "RefluxMenu", exeName,       {} },
-                { i.dllUrl,  i.dllSha256,  "RefluxCore", CORE_DLL_NAME, {} },
-                { i.stubUrl, i.stubSha256, "",           L"version.dll", {} },
-            };
-            for (auto& p : parts) {
-                if (!HttpGetToString(Utf8ToWide(p.url), p.bytes) || p.bytes.size() < 4096 ||
-                    p.bytes[0] != 'M' || p.bytes[1] != 'Z') {
-                    SetError(L"Launcher update: download of " + p.name + L" failed");
-                    return;
-                }
-                if (Sha256Hex(p.bytes) != p.sha) {
-                    SetError(L"Launcher update: checksum mismatch for " + p.name);
-                    return;
-                }
-                if (!p.stamp.empty() && FindEmbeddedVersion(p.bytes, p.stamp.c_str()) != ver) {
-                    SetError(L"Launcher update: " + p.name + L" is not v" + Utf8ToWide(ver));
-                    return;
-                }
-            }
-            // Write every new file first; nothing is replaced until all of them are on disk.
-            for (auto& p : parts) {
-                if (!WriteTextFile(dir + L"\\" + p.name + L".new", p.bytes)) {
-                    for (auto& q : parts) DeleteFileW((dir + L"\\" + q.name + L".new").c_str());
-                    SetError(L"Launcher update: cannot write to the launcher folder");
-                    return;
-                }
-            }
-            size_t done = 0;
-            for (; done < parts.size(); ++done) {
-                std::wstring target = dir + L"\\" + parts[done].name;
-                if (FileExistsW(target) &&
-                    !MoveFileExW(target.c_str(), (target + L".old").c_str(), MOVEFILE_REPLACE_EXISTING)) break;
-                if (!MoveFileExW((target + L".new").c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-                    MoveFileExW((target + L".old").c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING);
-                    break;
-                }
-            }
-            if (done != parts.size()) {
-                for (size_t k = 0; k < done; ++k) {
-                    std::wstring target = dir + L"\\" + parts[k].name;
-                    MoveFileExW((target + L".old").c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING);
-                }
-                for (auto& q : parts) DeleteFileW((dir + L"\\" + q.name + L".new").c_str());
-                SetError(L"Launcher update: a file is in use, kept the current version");
+            std::wstring why;
+            std::string bytes;
+            if (!DownloadVerified(i.exeUrl, i.exeSha256, "RefluxMenu", ver, bytes, why)) {
+                SetError(L"Launcher update: " + why);
                 return;
+            }
+            std::wstring newPath = exePath + L".new";
+            if (!WriteTextFile(newPath, bytes)) {
+                SetError(L"Launcher update: cannot write to the launcher folder");
+                return;
+            }
+            std::string core, stub;
+            bool payloadOk = LoadRcDataFromFile(newPath, IDR_EMBEDDED_CORE, core) &&
+                             LoadRcDataFromFile(newPath, IDR_EMBEDDED_STUB, stub) &&
+                             LooksLikePe(core) && LooksLikePe(stub) &&
+                             FindEmbeddedVersion(core, "RefluxCore") == ver;
+            if (!payloadOk) {
+                DeleteFileW(newPath.c_str());
+                SetError(L"Launcher update: the new RefluxMenu.exe is incomplete, kept the current version");
+                return;
+            }
+            std::wstring oldPath = exePath + L".old";
+            if (!MoveFileExW(exePath.c_str(), oldPath.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+                DeleteFileW(newPath.c_str());
+                SetError(L"Launcher update: the launcher file is in use, kept the current version");
+                return;
+            }
+            if (!MoveFileExW(newPath.c_str(), exePath.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+                MoveFileExW(oldPath.c_str(), exePath.c_str(), MOVEFILE_REPLACE_EXISTING);
+                DeleteFileW(newPath.c_str());
+                SetError(L"Launcher update: could not place the new launcher, kept the current version");
+                return;
+            }
+            // Old zip layout: RefluxCore.dll + version.dll next to the exe. Only ours (a stamped
+            // core older than this version) are moved aside; cleanup deletes them next start.
+            std::wstring dir = exePath.substr(0, exePath.find_last_of(L"\\/"));
+            std::wstring looseCore = dir + L"\\" + CORE_DLL_NAME;
+            std::string looseVer = ReadEmbeddedVersion(looseCore, "RefluxCore");
+            if (!looseVer.empty() && VersionIsNewer(ver, looseVer)) {
+                MoveFileExW(looseCore.c_str(), (looseCore + L".old").c_str(), MOVEFILE_REPLACE_EXISTING);
+                std::wstring looseStub = dir + L"\\version.dll";
+                if (FileExistsW(looseStub)) MoveFileExW(looseStub.c_str(), (looseStub + L".old").c_str(), MOVEFILE_REPLACE_EXISTING);
             }
             std::lock_guard<std::mutex> lk(mu_);
             info_.status = UpdateStatus::LauncherReady;
@@ -278,6 +264,14 @@ public:
         }
     }
 
+    // RefluxCore.dll out of a downloaded RefluxMenu.exe (written to a temp file and read as data).
+    static bool CoreFromExeBytes(const std::string& exe, std::string& core) {
+        std::wstring tmp = GetStagingDir() + L"\\RefluxMenu.exe.download";
+        bool ok = WriteTextFile(tmp, exe) && LoadRcDataFromFile(tmp, IDR_EMBEDDED_CORE, core);
+        DeleteFileW(tmp.c_str());
+        return ok;
+    }
+
 private:
     mutable std::mutex mu_;
     UpdateInfo info_;
@@ -286,6 +280,17 @@ private:
         std::lock_guard<std::mutex> lk(mu_);
         info_.status = UpdateStatus::Error;
         info_.statusText = msg;
+    }
+
+    // Downloads a release asset and checks it is a PE file, matches GitHub's SHA-256 and (when
+    // stampName is given) carries the expected version stamp.
+    static bool DownloadVerified(const std::string& url, const std::string& sha, const char* stampName,
+                                 const std::string& ver, std::string& out, std::wstring& why) {
+        std::wstring name = Utf8ToWide(url.substr(url.find_last_of('/') + 1));
+        if (!HttpGetToString(Utf8ToWide(url), out) || !LooksLikePe(out)) { why = L"download of " + name + L" failed"; return false; }
+        if (sha.empty() || Sha256Hex(out) != sha) { why = L"checksum mismatch for " + name; return false; }
+        if (stampName && FindEmbeddedVersion(out, stampName) != ver) { why = name + L" is not v" + Utf8ToWide(ver); return false; }
+        return true;
     }
 
     static bool IsVersionNewer(const std::string& candidate, const std::string& current) {

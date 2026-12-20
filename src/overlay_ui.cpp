@@ -990,10 +990,12 @@ void RenderLauncher() {
                    Toast(L"Game not found: install it with Steam or start it once");
                    return;
                }
-               std::wstring modDir = GetModuleDir(g.hInst);
-               std::wstring stubSrc = modDir + L"\\version.dll";
-               std::wstring coreSrc = modDir + L"\\" + CORE_DLL_NAME;
-               std::wstring msg;
+               // Both DLLs come out of this exe (checked against its version) before installing.
+               std::wstring stubSrc, coreSrc, msg;
+               if (!PrepareLauncherPayload(g.hInst, APP_VERSION_A, coreSrc, stubSrc, msg)) {
+                   Toast(msg);
+                   return;
+               }
                SafeInstallOrUpdate(g.cfg, stubSrc, coreSrc, APP_VERSION_A, msg);
                g.cachedInstalled = IsInstalledInGame(g.cfg);
                if (g.cachedInstalled) SetInstallMarker(true);
@@ -1001,7 +1003,7 @@ void RenderLauncher() {
            }, g.fBody, canInstall,
            ghNewer ? L"A newer RefluxMenu is on GitHub: the launcher updates itself, then installs it"
            : launcherOutdated ? L"The game already has a newer version than this launcher; nothing to install"
-                              : L"Checks versions, then installs the version.dll stub + RefluxCore.dll");
+                              : L"Checks versions, then installs the files built into RefluxMenu.exe");
 
     float half = (LAUNCHER_W - 36.0f) * 0.5f;
     Button(D2D1::RectF(14, 198, 14 + half, 228),
@@ -1456,9 +1458,14 @@ bool StartRestoreHelper(const std::wstring& tag, bool relaunch, std::wstring& ou
     std::wstring src;
     if (g.mode == RunMode::InGameAutoStart) {
         src = ModulePath(g.hInst);
+    } else if (FileExistsW(GetActiveCoreDllPath())) {
+        src = GetActiveCoreDllPath();
     } else {
-        src = FileExistsW(GetActiveCoreDllPath()) ? GetActiveCoreDllPath()
-                                                  : GetModuleDir(g.hInst) + L"\\" + CORE_DLL_NAME;
+        std::wstring stub, err;
+        if (!PrepareLauncherPayload(g.hInst, APP_VERSION_A, src, stub, err)) {
+            outMsg = err;
+            return false;
+        }
     }
     if (!FileExistsW(src)) {
         outMsg = L"RefluxCore.dll not found for restore helper";
@@ -1825,7 +1832,7 @@ void RenderPanel() {
         if (offer && !launcherMode) {
             Button(actRect, L"Download", 0x0369A1, 0x0284C7, 0xFFFFFF, []() { g.updater.StartDownloadAsync(); }, g.fSmall);
         } else if (offer && GitHubUpdater::HasLauncherAssets(ui)) {
-            // The launcher updates itself (exe + core + stub); the game copy is then installed from it.
+            // The launcher updates itself (one exe with both DLLs inside); the game copy is then installed from it.
             Button(actRect, L"Update", 0x0369A1, 0x0284C7, 0xFFFFFF, []() { StartLauncherSelfUpdate(); }, g.fSmall);
         } else if (staged) {
             bool armed = GetTickCount64() < g.restartArmedUntil;

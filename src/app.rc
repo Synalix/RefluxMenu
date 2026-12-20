@@ -1,2 +1,7 @@
 #include <winuser.h>
 1 ICON "..\\assets\\RefluxMenu.ico"
+// Single-file launcher: both DLLs are carried inside RefluxMenu.exe (IDs = IDR_EMBEDDED_CORE /
+// IDR_EMBEDDED_STUB in app_config.h). build.bat builds them first, in the output folder that rc
+// runs in, and they are stored as they are (not packed) so antivirus can see what is inside.
+101 RCDATA "RefluxCore.dll"
+102 RCDATA "version.dll"

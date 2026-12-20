@@ -28,7 +28,7 @@ namespace bb {
 
 // Release version. Also embedded in RefluxMenu.exe / RefluxCore.dll as "<Name>Version=X.Y.Z;"
 // so the launcher can read the real version of a file before installing it.
-#define REFLUX_APP_VERSION "1.0.1"
+#define REFLUX_APP_VERSION "1.1.0"
 constexpr const wchar_t* APP_NAME    = L"RefluxMenu";
 constexpr const wchar_t* APP_VERSION = L"" REFLUX_APP_VERSION;
 constexpr const char*    APP_VERSION_A = REFLUX_APP_VERSION;
@@ -650,6 +650,99 @@ inline std::string ReadEmbeddedVersion(const std::wstring& path, const char* nam
     return FileExistsW(path) ? FindEmbeddedVersion(ReadTextFile(path), name) : std::string();
 }
 
+// --- Single-file launcher: the two DLLs travel inside RefluxMenu.exe as RCDATA resources ---
+// (src/app.rc). Install and the restore helper write them out to payload\<version>\ first;
+// the in-game updater takes the core out of a downloaded RefluxMenu.exe.
+constexpr int IDR_EMBEDDED_CORE = 101; // RefluxCore.dll
+constexpr int IDR_EMBEDDED_STUB = 102; // version.dll
+
+inline bool LoadRcData(HMODULE mod, int id, std::string& out) {
+    out.clear();
+    if (!mod) return false;
+    HRSRC r = FindResourceW(mod, MAKEINTRESOURCEW(id), MAKEINTRESOURCEW(10) /* RT_RCDATA */);
+    if (!r) return false;
+    DWORD size = SizeofResource(mod, r);
+    HGLOBAL h = LoadResource(mod, r);
+    const void* p = h ? LockResource(h) : nullptr;
+    if (!p || size < 2) return false;
+    out.assign(static_cast<const char*>(p), size);
+    return true;
+}
+
+// Reads an embedded DLL out of an exe file on disk without running it.
+inline bool LoadRcDataFromFile(const std::wstring& exePath, int id, std::string& out) {
+    HMODULE m = LoadLibraryExW(exePath.c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+    if (!m) return false;
+    bool ok = LoadRcData(m, id, out);
+    FreeLibrary(m);
+    return ok;
+}
+
+inline bool LooksLikePe(const std::string& b) {
+    return b.size() >= 4096 && b[0] == 'M' && b[1] == 'Z';
+}
+
+inline std::wstring GetPayloadDir() {
+    std::wstring dir = GetAppDataDir() + L"\\payload";
+    EnsureDirW(dir);
+    return dir;
+}
+
+// Makes the launcher's RefluxCore.dll and version.dll available as files. They come from the
+// exe's own resources (files next to the exe are only used by builds without them). The core
+// must carry this launcher's version stamp, so Install can never pick up a mismatched core.
+inline bool PrepareLauncherPayload(HMODULE exe, const std::string& version, std::wstring& coreOut,
+                                   std::wstring& stubOut, std::wstring& err) {
+    struct Item { int id; const wchar_t* name; const char* stamp; std::wstring* out; };
+    Item items[] = { { IDR_EMBEDDED_CORE, CORE_DLL_NAME, "RefluxCore", &coreOut },
+                     { IDR_EMBEDDED_STUB, L"version.dll", nullptr, &stubOut } };
+    std::wstring dir = GetPayloadDir() + L"\\" + Utf8ToWide(version);
+    std::wstring side = GetModuleDir(exe);
+    for (Item& it : items) {
+        std::string bytes;
+        bool embedded = LoadRcData(exe, it.id, bytes);
+        if (!embedded) {
+            std::wstring loose = side + L"\\" + it.name;
+            if (!FileExistsW(loose)) {
+                err = std::wstring(it.name) + L" is missing from this RefluxMenu.exe: download it again.";
+                return false;
+            }
+            bytes = ReadTextFile(loose);
+        }
+        if (!LooksLikePe(bytes)) {
+            err = std::wstring(it.name) + L" inside RefluxMenu.exe is damaged: download it again.";
+            return false;
+        }
+        if (it.stamp && FindEmbeddedVersion(bytes, it.stamp) != version) {
+            err = std::wstring(it.name) + L" doesn't match this RefluxMenu.exe (v" + Utf8ToWide(version) +
+                  L"): download it again.";
+            return false;
+        }
+        EnsureDirW(dir);
+        std::wstring dst = dir + L"\\" + it.name;
+        if (!(FileExistsW(dst) && ReadTextFile(dst) == bytes) && !WriteTextFile(dst, bytes)) {
+            err = L"Could not unpack " + std::wstring(it.name) + L" to " + dir;
+            return false;
+        }
+        *it.out = dst;
+    }
+    // Payloads of other versions are no longer needed (in-use ones simply fail to delete).
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = FindFirstFileW((GetPayloadDir() + L"\\*").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            std::wstring n = fd.cFileName;
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || n == L"." || n == L".." || n == Utf8ToWide(version)) continue;
+            std::wstring old = GetPayloadDir() + L"\\" + n;
+            DeleteFileW((old + L"\\" + CORE_DLL_NAME).c_str());
+            DeleteFileW((old + L"\\version.dll").c_str());
+            RemoveDirectoryW(old.c_str());
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    return true;
+}
+
 // --- Game detection (install folder + Steam build) ---
 struct GameDetection {
     std::string binDir;      // ...\Binaries\Win64, "" if not found
@@ -903,11 +996,11 @@ inline bool SafeInstallOrUpdate(AppConfig& cfg, const std::wstring& sourceStubDl
     RefreshVersionState(cfg);
 
     if (!FileExistsW(sourceStubDllPath)) {
-        outMsg = L"Source version.dll stub not found next to launcher.";
+        outMsg = L"version.dll could not be prepared: download RefluxMenu.exe again.";
         return false;
     }
     if (!FileExistsW(sourceCoreDllPath)) {
-        outMsg = L"Source RefluxCore.dll not found next to launcher.";
+        outMsg = L"RefluxCore.dll could not be prepared: download RefluxMenu.exe again.";
         return false;
     }
     std::wstring gameBin = Utf8ToWide(cfg.gameBinDir);
@@ -920,12 +1013,12 @@ inline bool SafeInstallOrUpdate(AppConfig& cfg, const std::wstring& sourceStubDl
     // whose embedded version is really the one being installed.
     std::string fileVer = ReadEmbeddedVersion(sourceCoreDllPath, "RefluxCore");
     if (fileVer.empty()) {
-        outMsg = L"RefluxCore.dll next to the launcher has no version stamp: re-download RefluxMenu.";
+        outMsg = L"RefluxCore.dll has no version stamp: download RefluxMenu.exe again.";
         return false;
     }
     if (fileVer != newVersion) {
-        outMsg = L"RefluxCore.dll next to the launcher is v" + Utf8ToWide(fileVer) + L", not v" +
-                 Utf8ToWide(newVersion) + L": re-download RefluxMenu.";
+        outMsg = L"RefluxCore.dll is v" + Utf8ToWide(fileVer) + L", not v" +
+                 Utf8ToWide(newVersion) + L": download RefluxMenu.exe again.";
         return false;
     }
     std::string installedVer = NewerVersion(cfg.activeVersion, cfg.pendingVersion);
