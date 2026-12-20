@@ -1298,8 +1298,8 @@ void RenderStats(float y) {
     IntRow(y, L"Starting Hand (1-5)", RunFieldAddr(g.mem.fields.runStartingHandSize), 1, 0, 1, 5,
            L"Game hard-caps InitialActiveTrickCount to 5 in .sav", true, nullptr, g.mem.fields.runStartingHandSize.valid);
     y += 33.0f;
-    IntRow(y, L"Max Soul Slots", RunFieldAddr(g.mem.fields.runMaxSoulSlots), 1, 5, 1, 30,
-           L"", true, nullptr, g.mem.fields.runMaxSoulSlots.valid);
+    IntRow(y, L"Max Soul Slots (Session)", RunFieldAddr(g.mem.fields.runMaxSoulSlots), 1, 5, 1, 30,
+           L"The game resets this to your level's value whenever it loads the save", true, nullptr, g.mem.fields.runMaxSoulSlots.valid);
 }
 
 void RenderRun(float y) {
@@ -1441,15 +1441,16 @@ void RenderRun(float y) {
     int32_t baseMax = std::clamp<int32_t>(maxAlc - permAlc, 1, maxAlc);
     int32_t permMin = std::clamp<int32_t>(1 - baseAlc, -maxAlc, maxAlc);
     int32_t permMax = std::clamp<int32_t>(maxAlc - baseAlc, -maxAlc, maxAlc);
-    IntRow(y, L"Base Max Intoxication", RunFieldAddr(g.mem.fields.runBaseMaxIntox), 5, 25, baseMin, baseMax,
-           L"Base before Perm Bonus. The game caps Base + Perm Bonus at " + std::to_wstring(maxAlc),
+    IntRow(y, L"Base Max Intox (Session)", RunFieldAddr(g.mem.fields.runBaseMaxIntox), 5, 25, baseMin, baseMax,
+           L"Resets to your level's value when the game loads: use Permanent Intox Bonus for a lasting change. "
+           L"The game caps Base + Perm Bonus at " + std::to_wstring(maxAlc),
            true, nullptr, g.mem.fields.runBaseMaxIntox.valid);
     y += 33.0f;
     IntRow(y, L"Permanent Intox Bonus", RunFieldAddr(g.mem.fields.runPermIntoxBonus), 5, 25, permMin, permMax,
-           L"Signed +/- modifier added to Base Max Intoxication", true, nullptr, g.mem.fields.runPermIntoxBonus.valid);
+           L"Saved: signed +/- modifier added to Base Max Intox", true, nullptr, g.mem.fields.runPermIntoxBonus.valid);
     y += 33.0f;
-    IntRow(y, L"Base Max Hand Size", RunFieldAddr(g.mem.fields.runBaseMaxHandSize), 1, 5, 1, 30,
-           L"", true, nullptr, g.mem.fields.runBaseMaxHandSize.valid);
+    IntRow(y, L"Base Max Hand (Session)", RunFieldAddr(g.mem.fields.runBaseMaxHandSize), 1, 5, 1, 30,
+           L"The game resets this to your level's value whenever it loads the save", true, nullptr, g.mem.fields.runBaseMaxHandSize.valid);
 }
 
 // --- Queued / restart save restore ---

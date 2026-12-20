@@ -13,6 +13,9 @@ Offsets updates for new game patches are not listed here. They're published in t
   straight from GitHub instead of the older copy inside your download.
 - **Max intoxication stops at 99**, the game's own limit. Base Max Intoxication and Permanent Intox Bonus
   can no longer add up to more than that, and the save never gets a bigger value than the game allows.
+- **Clearer labels for values that don't last.** Base Max Intox, Base Max Hand and Max Soul Slots now say
+  "(Session)": the game resets them to your level's values every time it loads. For a lasting change to
+  max intoxication, use Permanent Intox Bonus.
 
 ## v1.1.0
 
