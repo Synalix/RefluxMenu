@@ -1145,7 +1145,8 @@ void RenderBattle(float y) {
     FillRR(D2D1::RectF(12, y, PANEL_W - 12, y + 92), 8.0f, 0x181B25);
     StrokeRR(D2D1::RectF(12, y, PANEL_W - 12, y + 92), 8.0f, 0x2B2F40);
 
-    std::wstring hdr = hasTurn ? (L"MATCH  |  TURN " + std::to_wstring(turn))
+    // CurrentTurn counts from 0; the game's own HUD shows it as TURN 1.
+    std::wstring hdr = hasTurn ? (L"MATCH  |  TURN " + std::to_wstring(turn + 1))
                      : (match  ? L"BAR / SEARCH  (NOT IN MATCH)" : L"NO ACTIVE MATCH");
     Text(hdr, D2D1::RectF(20, y + 4, PANEL_W - 20, y + 20), g.fSmall,
          hasTurn ? 0xF472B6 : (match ? 0xFBBF24 : 0x64748B));
