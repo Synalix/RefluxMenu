@@ -3,7 +3,7 @@
 Offsets updates for new game patches are not listed here. They're published in the
 [`offsets/`](offsets) folder and the menu downloads them on its own.
 
-## Unreleased
+## v1.1.3
 
 - **Updating no longer leaves a `.old` file next to RefluxMenu.exe.** The previous version is kept as a
   fallback in `%APPDATA%\RefluxMenu\launcher_backup` instead (only the last one). A `.old` file left by
