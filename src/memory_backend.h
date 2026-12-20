@@ -66,7 +66,6 @@ namespace save_off {
 // World subsystems are looked up by class name in UWorld's subsystem map
 // (TMap<UClass*, USubsystem*>, element stride 0x18 {UClass*, USubsystem*, hash ints}).
 constexpr const char* kMainGameSubsystem  = "BCS_MainGameSubsystem";
-constexpr const char* kGamePhaseSubsystem = "BCS_GamePhaseSubsystem";
 constexpr const char* kDrinkerStatusComp  = "BCS_DrinkerStatusComponent";
 constexpr const char* kRunStateClass      = "BCS_PlayerProgressSubsystem";
 constexpr const char* kSaveGameClass      = "BCS_SaveGame";
@@ -93,7 +92,7 @@ inline int32_t EffectiveMaxIntox(int32_t baseAlc, int32_t permBonus, int32_t max
 }
 
 namespace match_off {
-    constexpr uintptr_t IsGamePhase         = 0x58;  // uint8 bIsGamePhase (on BCS_GamePhaseSubsystem)
+    constexpr uintptr_t MainGameDirector    = 0xA8;  // UObject* MainGameDirector: set only while a drinking match runs
     constexpr uintptr_t CurrentPhase        = 0xC0;  // int32 CurrentPhase
     constexpr uintptr_t CurrentTurn         = 0x37C; // int32 CurrentTurn
 }
@@ -157,8 +156,8 @@ struct ResolvedFields {
     FieldOff saveSearchRemaining    { save_off::SearchRemaining, true };
     FieldOff saveSearchMax          { save_off::SearchMax, true };
 
-    // MatchCtrl (BCS_MainGameSubsystem); matchIsGamePhase lives on BCS_GamePhaseSubsystem
-    FieldOff matchIsGamePhase       { match_off::IsGamePhase, true };
+    // MatchCtrl (BCS_MainGameSubsystem)
+    FieldOff matchDirector          { match_off::MainGameDirector, true };
     FieldOff matchCurrentPhase      { match_off::CurrentPhase, true };
     FieldOff matchCurrentTurn       { match_off::CurrentTurn, true };
 
@@ -333,7 +332,6 @@ public:
     void ClearCaches() {
         fnameCache_.clear();
         mainGameCache_ = {};
-        gamePhaseCache_ = {};
         runCls_ = 0;
         saveCls_ = 0;
         ruleCls_ = 0;
@@ -484,13 +482,6 @@ public:
         return m;
     }
 
-    uintptr_t GetGamePhasePtr() const {
-        if (frame_.on && frame_.hasPhase) return frame_.phase;
-        uintptr_t p = GetCachedSubsystem(gamePhaseCache_, kGamePhaseSubsystem);
-        if (frame_.on) { frame_.phase = p; frame_.hasPhase = true; }
-        return p;
-    }
-
     uintptr_t GetCombatantIntoxPtr(bool isFemme) const {
         int i = isFemme ? 1 : 0;
         if (frame_.on && frame_.hasIntox[i]) return frame_.intox[i];
@@ -514,10 +505,14 @@ public:
 
     bool IsInActiveMatch() const {
         if (frame_.on && frame_.hasActive) return frame_.active;
-        uintptr_t phase = GetGamePhasePtr();
-        uint8_t gp = 0;
-        bool a = phase && fields.matchIsGamePhase.valid &&
-                 Read<uint8_t>(phase + fields.matchIsGamePhase.off, gp) && (gp != 0);
+        // In a drinking match iff MainGameSubsystem.MainGameDirector is set (live 2026-12-20: null in the
+        // bar and the search scenes, set from the match intro to the result). bIsGamePhase on
+        // BCS_GamePhaseSubsystem is NOT a match flag: StartGamePhase drives the bar search controls and
+        // the flag stayed 0 through a whole story match.
+        uintptr_t match = GetMatchCtrlPtr();
+        uintptr_t director = 0;
+        bool a = match && fields.matchDirector.valid &&
+                 Read<uintptr_t>(match + fields.matchDirector.off, director) && (director != 0);
         if (frame_.on) { frame_.active = a; frame_.hasActive = true; }
         return a;
     }
@@ -1162,18 +1157,7 @@ public:
                     sum.hasMatch = true;
                     bind(props, "CurrentPhase", fields.matchCurrentPhase);
                     bind(props, "CurrentTurn",  fields.matchCurrentTurn);
-                }
-            }
-        }
-        // bIsGamePhase lives on BCS_GamePhaseSubsystem, not on the main game subsystem.
-        uintptr_t phase = GetGamePhasePtr();
-        if (phase) {
-            uintptr_t cls = 0;
-            if (Read<uintptr_t>(phase + 0x10, cls) && cls) {
-                std::unordered_map<std::string, ReflectedProp> props;
-                WalkUStructProperties(cls, props);
-                if (!props.empty()) {
-                    bind(props, "bIsGamePhase", fields.matchIsGamePhase);
+                    bind(props, "MainGameDirector", fields.matchDirector);
                 }
             }
         }
@@ -1308,7 +1292,6 @@ private:
         uintptr_t sub = 0;
     };
     mutable SubsystemCache mainGameCache_;
-    mutable SubsystemCache gamePhaseCache_;
     mutable uintptr_t runCls_ = 0;
     mutable uintptr_t saveCls_ = 0;
     mutable uintptr_t ruleCls_ = 0;
@@ -1316,10 +1299,10 @@ private:
 
     struct FrameCache {
         bool on = false;
-        bool hasRun = false, hasSave = false, hasMatch = false, hasPhase = false, hasActive = false;
+        bool hasRun = false, hasSave = false, hasMatch = false, hasActive = false;
         bool hasIntox[2] = { false, false };
         bool active = false;
-        uintptr_t run = 0, save = 0, match = 0, phase = 0;
+        uintptr_t run = 0, save = 0, match = 0;
         uintptr_t intox[2] = { 0, 0 };
     };
     mutable FrameCache frame_;
