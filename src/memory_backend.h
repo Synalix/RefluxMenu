@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -714,7 +714,8 @@ public:
         if (fields.runPermIntoxBonus.valid) Read(run + fields.runPermIntoxBonus.off, permAlc);
         if (fields.runStartingHandSize.valid) Read(run + fields.runStartingHandSize.off, initH);
 
-        // Story levels count 0..3 wins: 3 is a real state after the third win (key / stool scenes, seen live\n        // 2026-12-20); the challenge (final level) goes up to 98 and isn't held to that.
+        // Story levels count 0..3 wins: 3 is a real state after the third win (key / stool scenes, seen live
+        // 2026-12-20); the challenge (final level) goes up to 98 and isn't held to that.
         int32_t finalLvl = GetFinalStoryLevel();
         if (fields.runStoryLevel.valid && fields.runRoundInLevel.valid &&
             (sl < 1 || sl > finalLvl || rl < 0 || (rl > 3 && sl < finalLvl))) r.levelRoundInvalid = true;
@@ -760,7 +761,7 @@ public:
             return false;
         }
         if (IsSaveBusy()) {
-            outMsg = L"Game is saving/loading â€” try again in a moment.";
+            outMsg = L"Game is saving/loading — try again in a moment.";
             return false;
         }
         if (IsRunBlank(run)) {
@@ -1150,7 +1151,7 @@ public:
             }
         }
 
-        // 3. MatchCtrl (BCS_MainGameSubsystem) â€” only present during run/match
+        // 3. MatchCtrl (BCS_MainGameSubsystem) — only present during run/match
         uintptr_t match = GetMatchCtrlPtr();
         if (match) {
             uintptr_t cls = 0;
@@ -1177,7 +1178,7 @@ public:
             }
         }
 
-        // 4. IntoxComp (BCS_DrinkerStatusComponent) â€” only present during active match
+        // 4. IntoxComp (BCS_DrinkerStatusComponent) — only present during active match
         uintptr_t intox = GetCombatantIntoxPtr(false);
         if (!intox) intox = GetCombatantIntoxPtr(true);
         if (intox) {
