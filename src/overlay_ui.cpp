@@ -1429,10 +1429,10 @@ void RenderRun(float y) {
                g.mem.SetStageSpawnMode(g.cfg.spawnInBarOnStageEdit);
            }, g.mem.fields.runStoryLevel.valid);
     y += 33.0f;
-    IntRow(y, challengeRun ? L"Round (0-98)" : L"Round (0-3)", RunFieldAddr(g.mem.fields.runRoundInLevel), 1,
-           challengeRun ? 10 : 0, 0, challengeRun ? 98 : 3,
+    IntRow(y, challengeRun ? L"Round (0-98)" : L"Round (0-99)", RunFieldAddr(g.mem.fields.runRoundInLevel), 1,
+           10, 0, challengeRun ? 98 : 99,
            challengeRun ? L"0 = Round 1 ... 98 = Round 99 of 99 Showdowns in Hell"
-                        : L"0 = Round 1, 1 = Round 2, 2 = Round 3, 3 = all three won (key scene)", true,
+                        : L"Wins on this level: 0 = Round 1, 2 = Round 3, 3 = key scene; the game keeps counting after 3", true,
            [](int32_t) {
                if (!LiveRunPtr()) return;
                g.mem.UpdateMilestoneFlag();

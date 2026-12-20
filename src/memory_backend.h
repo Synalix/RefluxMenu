@@ -29,7 +29,7 @@ namespace run_off {
     constexpr uintptr_t MaxSoulSlots        = 0x264; // int32 CurrentSoulCapacity
     constexpr uintptr_t TotalRoundsPlayed   = 0x26C; // int32 CurrentRound
     constexpr uintptr_t HighestRoundCleared = 0x270; // int32 ClearedRound
-    constexpr uintptr_t RoundInLevel        = 0x274; // int32 (0..2) CurrentLevelWinCount
+    constexpr uintptr_t RoundInLevel        = 0x274; // int32 CurrentLevelWinCount (no upper cap in the game)
     constexpr uintptr_t StartingHandSize    = 0x278; // int32 InitialActiveTrickCount
     constexpr uintptr_t BonusStartingHand   = 0x27C; // int32 InitialActiveTrickCountBonus
     constexpr uintptr_t MainGameRule        = 0x2D0; // rule object read by SetCoin (holds MaxCoins)
@@ -709,11 +709,11 @@ public:
         if (fields.runPermIntoxBonus.valid) Read(run + fields.runPermIntoxBonus.off, permAlc);
         if (fields.runStartingHandSize.valid) Read(run + fields.runStartingHandSize.off, initH);
 
-        // Story levels count 0..3 wins: 3 is a real state after the third win (key / stool scenes, seen live
-        // 2026-12-20); the challenge (final level) goes up to 98 and isn't held to that.
+        // Wins on a level have no upper cap: after the 3rd win "keep going" plays on and the game counts
+        // 4, 5, ... (seen live 2026-12-20; the win recorder FUN_144e05c10 has no clamp either).
         int32_t finalLvl = GetFinalStoryLevel();
         if (fields.runStoryLevel.valid && fields.runRoundInLevel.valid &&
-            (sl < 1 || sl > finalLvl || rl < 0 || (rl > 3 && sl < finalLvl))) r.levelRoundInvalid = true;
+            (sl < 1 || sl > finalLvl || rl < 0)) r.levelRoundInvalid = true;
         // 99 Showdowns in Hell has no lives and no starting hand (both read 0 there, live), so those
         // checks only apply to the story levels.
         const bool challenge = IsChallengeRun();
@@ -773,7 +773,7 @@ public:
             sl = c;
         }
         if (fields.runRoundInLevel.valid && Read(run + fields.runRoundInLevel.off, rl)) {
-            int32_t c = (sl < finalLvl) ? std::clamp(rl, 0, 3) : std::max<int32_t>(0, rl);
+            int32_t c = std::max<int32_t>(0, rl);
             if (c != rl) { Write(run + fields.runRoundInLevel.off, c); ++fixes; }
             rl = c;
         }
