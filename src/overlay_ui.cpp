@@ -1289,11 +1289,15 @@ void RenderStats(float y) {
                }
            }, g.mem.fields.runMaxLives.valid);
     y += 33.0f;
-    IntRow(y, L"Player Level", RunFieldAddr(g.mem.fields.runPlayerLevel), 1, 5, 1, 20,
-           L"", true, nullptr, g.mem.fields.runPlayerLevel.valid);
+    // The game works the level out from Total XP whenever it loads the save (and on every XP
+    // gain it only ever raises it), so a level that doesn't match Total XP lasts this session only.
+    IntRow(y, L"Player Level (Session)", RunFieldAddr(g.mem.fields.runPlayerLevel), 1, 5, 1, 20,
+           L"The game works your level out from Total XP when it loads the save: raise Total XP for a level that lasts",
+           true, nullptr, g.mem.fields.runPlayerLevel.valid);
     y += 33.0f;
     IntRow(y, L"Total XP", RunFieldAddr(g.mem.fields.runTotalXP), 50, 500, 0, 999999,
-           L"", true, nullptr, g.mem.fields.runTotalXP.valid);
+           L"Saved. Your Player Level follows it the next time the game loads the save", true, nullptr,
+           g.mem.fields.runTotalXP.valid);
     y += 33.0f;
     IntRow(y, L"Starting Hand (1-5)", RunFieldAddr(g.mem.fields.runStartingHandSize), 1, 0, 1, 5,
            L"Game hard-caps InitialActiveTrickCount to 5 in .sav", true, nullptr, g.mem.fields.runStartingHandSize.valid);
@@ -1401,7 +1405,8 @@ void RenderRun(float y) {
 
     y += 33.0f;
     IntRow(y, L"Story Level (1-4)", RunFieldAddr(g.mem.fields.runStoryLevel), 1, 0, 1, 4,
-           L"Resets Round to 0 & applies selected Bar/Match spawn mode", true,
+           L"Resets Round to 0 & applies selected Bar/Match spawn mode. The game's final level (5) "
+           L"is kept as it is, but can't be picked here", true,
            [](int32_t) {
                uintptr_t run = LiveRunPtr();
                if (!run) return;
@@ -1423,8 +1428,8 @@ void RenderRun(float y) {
                g.mem.SetStageSpawnMode(g.cfg.spawnInBarOnStageEdit);
            }, g.mem.fields.runRoundInLevel.valid);
     y += 33.0f;
-    IntRow(y, L"Rounds Played", RunFieldAddr(g.mem.fields.runTotalRoundsPlayed), 1, 5, 0, 9999,
-           L"Total rounds played", true, [](int32_t) { g.mem.UpdateMilestoneFlag(); }, g.mem.fields.runTotalRoundsPlayed.valid);
+    IntRow(y, L"Rounds Played (Session)", RunFieldAddr(g.mem.fields.runTotalRoundsPlayed), 1, 5, 0, 9999,
+           L"Rounds played this session: the game does not store this in the save", true, [](int32_t) { g.mem.UpdateMilestoneFlag(); }, g.mem.fields.runTotalRoundsPlayed.valid);
     y += 33.0f;
     IntRow(y, L"Highest Round Cleared", RunFieldAddr(g.mem.fields.runHighestRoundCleared), 1, 5, 0, 9999,
            L"", true, nullptr, g.mem.fields.runHighestRoundCleared.valid);
@@ -1485,7 +1490,17 @@ std::wstring ModulePath(HMODULE mod) {
 bool StartRestoreHelper(const std::wstring& tag, bool relaunch, std::wstring& outMsg) {
     CancelRestoreHelper();
 
-    DWORD pid = (g.mode == RunMode::InGameAutoStart) ? GetCurrentProcessId() : g.mem.targetPid;
+    // Only one helper may wait at a time (it exits at once if another holds this mutex). A helper
+    // started by the other window (launcher vs in-game menu) is invisible to this one, and
+    // starting a second one would say "Queued" while the other window's backup gets restored.
+    if (HANDLE other = OpenMutexW(SYNCHRONIZE, FALSE, L"Local\\RefluxMenu_RestoreHelper")) {
+        CloseHandle(other);
+        outMsg = L"A restore or restart is already waiting (started from the other RefluxMenu window). "
+                 L"Close the game to let it finish, or cancel it there first.";
+        return false;
+    }
+
+    DWORD pid =(g.mode == RunMode::InGameAutoStart) ? GetCurrentProcessId() : g.mem.targetPid;
     if (!pid) {
         outMsg = L"Game process not found";
         return false;

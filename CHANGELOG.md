@@ -3,6 +3,20 @@
 Offsets updates for new game patches are not listed here. They're published in the
 [`offsets/`](offsets) folder and the menu downloads them on its own.
 
+## Unreleased
+
+- **Players on the final level are safe again.** The game's last level is level 5, but the menu treated
+  anything above 4 as broken: with Auto-Sync on, any edit wrote level 4 into your save, and Fix Save
+  "repaired" level 5 down to 4. The menu now keeps level 5 as it is, the same way the game does.
+- **Player Level now says "(Session)".** The game works your level out from Total XP every time it loads
+  the save, so a level edit alone doesn't last. Raise Total XP for a level that sticks.
+- **Rounds Played now says "(Session)"**: the game doesn't store it in the save.
+- **A queued save restore can't be swapped for another one by mistake.** If the launcher and the in-game
+  menu both queued a restore, the second one said "Queued" but the first backup was the one restored.
+  Now the second window tells you a restore is already waiting.
+- **Restored saves get the time of the restore** instead of the backup's old date, so Steam Cloud sees
+  them as your newest files.
+
 ## v1.1.1
 
 - **Updates download the parts they need.** The in-game menu now downloads only the updated

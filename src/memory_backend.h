@@ -14,7 +14,7 @@ namespace bb {
 
 // Verified Official defaults (UE5.5 /Script/Bacchus)
 namespace run_off {
-    constexpr uintptr_t StoryLevel          = 0x19C; // int32 (1..4) CurrentGameLevel
+    constexpr uintptr_t StoryLevel          = 0x19C; // int32 (1..5, 5 = final level) CurrentGameLevel
     constexpr uintptr_t MilestoneFlag       = 0x1A0; // uint8 bIsMultipleOfTenRound
     constexpr uintptr_t BaseMaxHandSize     = 0x234; // int32 BaseHandLimit
     constexpr uintptr_t Coins               = 0x238; // int32 CurrentCoins
@@ -572,6 +572,21 @@ public:
     // The game's max intoxication limit (MainGameRule.MaxAlcoholMax, 99).
     int32_t GetMaxAlcoholMax() const { return GetRuleInt("MaxAlcoholMax", kMaxAlcoholMax, 1, 100000); }
 
+    // The last story level: MainGameRule+0x120 (5, read live 2026-12-20). The game's GetDifficulty
+    // and IsInChallengeMode compare CurrentGameLevel with it, so level 5 is a real level, and the
+    // game itself saves GameLevel as-is and loads it as max(1, value). The field's reflected name
+    // isn't known, so it is read at its fixed offset and only trusted in [4, 20].
+    int32_t GetFinalStoryLevel() const {
+        uintptr_t run = GetRunStatePtr();
+        uintptr_t rule = 0;
+        int32_t v = 0;
+        if (run && Read(run + run_off::MainGameRule, rule) && rule >= 0x10000ULL && rule <= 0x7FFFFFFFFFFFULL &&
+            Read(rule + 0x120, v) && v >= 4 && v <= 20) {
+            return v;
+        }
+        return 5;
+    }
+
     void RecalcIntoxPercent(uintptr_t intoxPtr) const {
         if (!intoxPtr || !fields.intoxCurrentIntox.valid ||
             !fields.intoxMaxIntox.valid || !fields.intoxBarPercent.valid) return;
@@ -631,10 +646,12 @@ public:
         if (!run || !save || IsSaveBusy() || IsRunBlank(run)) return false;
 
         int32_t v = 0;
+        // Same limits as the game's own load (max(1, level), max(0, wins)): level 5 is the final
+        // level, so an upper clamp here would move a player on it back to level 4.
         if (fields.runStoryLevel.valid && fields.saveStoryLevel.valid && Read(run + fields.runStoryLevel.off, v))
-            Write(save + fields.saveStoryLevel.off, std::clamp(v, 1, 4));
+            Write(save + fields.saveStoryLevel.off, std::max<int32_t>(1, v));
         if (fields.runRoundInLevel.valid && fields.saveRoundInLevel.valid && Read(run + fields.runRoundInLevel.off, v))
-            Write(save + fields.saveRoundInLevel.off, std::clamp(v, 0, 2));
+            Write(save + fields.saveRoundInLevel.off, std::max<int32_t>(0, v));
         if (fields.runHighestRoundCleared.valid && fields.saveTotalRoundsCleared.valid && Read(run + fields.runHighestRoundCleared.off, v))
             Write(save + fields.saveTotalRoundsCleared.off, std::max<int32_t>(0, v));
         if (fields.runCoins.valid && fields.saveCoins.valid && Read(run + fields.runCoins.off, v))
@@ -688,8 +705,10 @@ public:
         if (fields.runPermIntoxBonus.valid) Read(run + fields.runPermIntoxBonus.off, permAlc);
         if (fields.runStartingHandSize.valid) Read(run + fields.runStartingHandSize.off, initH);
 
+        // Rounds 0..2 are known for the story levels; the final level isn't held to that.
+        int32_t finalLvl = GetFinalStoryLevel();
         if (fields.runStoryLevel.valid && fields.runRoundInLevel.valid &&
-            (sl < 1 || sl > 4 || rl < 0 || rl > 2)) r.levelRoundInvalid = true;
+            (sl < 1 || sl > finalLvl || rl < 0 || (rl > 2 && sl < finalLvl))) r.levelRoundInvalid = true;
         if (fields.runLives.valid && fields.runMaxLives.valid &&
             (ml < 1 || lp <= 0 || lp > ml)) r.livesMismatch = true;
         if (fields.runStartingHandSize.valid && (initH < 1 || initH > 5)) r.handSizeOutOfRange = true;
@@ -739,13 +758,14 @@ public:
 
         int fixes = 0;
         int32_t sl = 1, rl = 0, lp = 3, ml = 3, initH = 1;
+        int32_t finalLvl = GetFinalStoryLevel();
         if (fields.runStoryLevel.valid && Read(run + fields.runStoryLevel.off, sl)) {
-            int32_t c = std::clamp(sl, 1, 4);
+            int32_t c = std::clamp(sl, 1, finalLvl);
             if (c != sl) { Write(run + fields.runStoryLevel.off, c); ++fixes; }
             sl = c;
         }
         if (fields.runRoundInLevel.valid && Read(run + fields.runRoundInLevel.off, rl)) {
-            int32_t c = std::clamp(rl, 0, 2);
+            int32_t c = (sl < finalLvl) ? std::clamp(rl, 0, 2) : std::max<int32_t>(0, rl);
             if (c != rl) { Write(run + fields.runRoundInLevel.off, c); ++fixes; }
             rl = c;
         }

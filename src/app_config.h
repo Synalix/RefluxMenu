@@ -1477,6 +1477,23 @@ inline bool RestoreGameSaveBackup(const std::wstring& tag, std::wstring& outMsg)
         return false;
     }
 
+    // CopyFileW keeps the backup's old modified time. Stamp the restored files with the time of
+    // the restore, so Steam Cloud sees them as the newest local change and not as files older
+    // than the copies it already holds. Failing here changes nothing about the restore itself.
+    {
+        FILETIME now{};
+        GetSystemTimeAsFileTime(&now);
+        for (const auto& name : swappedNames) {
+            HANDLE h = CreateFileW((dstDir + L"\\" + name).c_str(), FILE_WRITE_ATTRIBUTES,
+                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                   OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (h != INVALID_HANDLE_VALUE) {
+                SetFileTime(h, nullptr, nullptr, &now);
+                CloseHandle(h);
+            }
+        }
+    }
+
     // .sav files that did not exist when the backup was taken would leave a mixed state.
     // They are already in the safety backup; move them aside instead of deleting them.
     for (const auto& name : currentFiles) {
