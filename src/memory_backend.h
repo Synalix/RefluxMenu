@@ -184,13 +184,12 @@ struct ReflectionSummary {
 struct RunHealthReport {
     bool valid = false;
     bool livesMismatch = false;
-    bool restroomLoopRisk = false;
     bool alcoholMaxDesync = false;
     bool handSizeOutOfRange = false;
     bool levelRoundInvalid = false;
 
     int IssueCount() const {
-        return (livesMismatch ? 1 : 0) + (restroomLoopRisk ? 1 : 0) +
+        return (livesMismatch ? 1 : 0) +
                (alcoholMaxDesync ? 1 : 0) + (handSizeOutOfRange ? 1 : 0) +
                (levelRoundInvalid ? 1 : 0);
     }
@@ -612,10 +611,6 @@ public:
         }
     }
 
-    bool ClearStuckSearchState() const {
-        return SetStageSpawnMode(false);
-    }
-
     // Sets SearchState so loading/continuing spawns in the Bar (bInProgress=1, bWin=1)
     // or directly into a Match (bInProgress=0).
     bool SetStageSpawnMode(bool spawnInBar) const {
@@ -724,7 +719,6 @@ public:
         uintptr_t save = GetSaveMirrorPtr();
         if (save) {
             int32_t sLp = lp, sAlc = 0, sHand = 1;
-            uint8_t sInProg = 0, sWin = 0;
             if (fields.saveLives.valid && fields.runLives.valid &&
                 Read(save + fields.saveLives.off, sLp) && sLp != lp) r.livesMismatch = true;
             if (fields.saveBaseMaxIntox.valid && fields.runBaseMaxIntox.valid && fields.runPermIntoxBonus.valid &&
@@ -737,19 +731,15 @@ public:
                 (sHand < 0 || sHand > 5)) {
                 r.handSizeOutOfRange = true;
             }
-            if (fields.saveSearchInProgress.valid && fields.saveSearchWin.valid &&
-                Read(save + fields.saveSearchInProgress.off, sInProg) &&
-                Read(save + fields.saveSearchWin.off, sWin)) {
-                // bInProgress=1 with bWin=0 is Restroom (loss) state; bWin=1 is a normal Bar spawn
-                if (sInProg != 0 && sWin == 0) {
-                    r.restroomLoopRisk = true;
-                }
-            }
         }
         return r;
     }
 
-    bool AutoFixRunAndSave(std::wstring& outMsg, bool forceClearRestroom = true) const {
+    // SearchState (bInProgress=1, bWin=0) is NOT treated as an issue: it is the normal state after a lost
+    // match (live 2026-12-20: the game saves it at the loss, keeps it through the restroom, and Continue
+    // resumes straight into the rematch). Every C++ reset in the game writes {0,1}; nothing tells a
+    // "stuck" (1,0) apart from a normal one, so Fix Save leaves it alone. Stage Edit can still set it.
+    bool AutoFixRunAndSave(std::wstring& outMsg) const {
         uintptr_t run = GetRunStatePtr();
         if (!run) {
             outMsg = L"No active run to fix.";
@@ -796,17 +786,6 @@ public:
         if (!challenge && fields.runStartingHandSize.valid && Read(run + fields.runStartingHandSize.off, initH)) {
             int32_t c = std::clamp(initH, 1, 5);
             if (c != initH) { Write(run + fields.runStartingHandSize.off, c); ++fixes; }
-        }
-
-        uintptr_t save = GetSaveMirrorPtr();
-        if (save && forceClearRestroom && fields.saveSearchInProgress.valid && fields.saveSearchWin.valid) {
-            uint8_t sInProg = 0, sWin = 0;
-            Read(save + fields.saveSearchInProgress.off, sInProg);
-            Read(save + fields.saveSearchWin.off, sWin);
-            if (sInProg != 0 && sWin == 0) {
-                ClearStuckSearchState();
-                ++fixes;
-            }
         }
 
         SyncLiveToSaveMirror();

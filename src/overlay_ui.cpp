@@ -1315,7 +1315,6 @@ void RenderRun(float y) {
     if (issues > 0) {
         healthTip = L"Issues found: ";
         if (health.livesMismatch) healthTip += L"[Lives mismatch] ";
-        if (health.restroomLoopRisk) healthTip += L"[Stuck search state] ";
         if (health.alcoholMaxDesync) healthTip += L"[Intox save mismatch] ";
         if (health.handSizeOutOfRange) healthTip += L"[Hand size > 5] ";
         if (health.levelRoundInvalid) healthTip += L"[Invalid level/round] ";
@@ -1330,7 +1329,7 @@ void RenderRun(float y) {
            0xFFFFFF,
            []() {
                std::wstring msg;
-               g.mem.AutoFixRunAndSave(msg, true);
+               g.mem.AutoFixRunAndSave(msg);
                Toast(msg);
            }, g.fSmall, run != 0, healthTip);
 
