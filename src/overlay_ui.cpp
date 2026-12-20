@@ -1019,8 +1019,8 @@ void RenderLauncher() {
                    Toast(L"Game not found: install it with Steam or start it once");
                    return;
                }
-               // The DLLs downloaded by the last launcher update, or on first install the ones built into
-               // this exe; either way checked against this launcher's version.
+               // No newer release is out: the DLLs built into this exe are this launcher's version
+               // (checked against it). A newer release goes through the GitHub download above.
                std::wstring stubSrc, coreSrc, msg;
                if (!PrepareLauncherPayload(g.hInst, APP_VERSION_A, coreSrc, stubSrc, msg)) {
                    Toast(msg);
