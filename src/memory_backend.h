@@ -587,6 +587,15 @@ public:
         return 5;
     }
 
+    // True while the live run is the 99 Showdowns in Hell challenge: it runs as the final level (5)
+    // and has its own save object (verified live 2026-12-20). Its round counter goes up to 98, not 2.
+    bool IsChallengeRun() const {
+        uintptr_t run = GetRunStatePtr();
+        int32_t sl = 0;
+        return run && fields.runStoryLevel.valid && Read(run + fields.runStoryLevel.off, sl) &&
+               sl >= GetFinalStoryLevel();
+    }
+
     void RecalcIntoxPercent(uintptr_t intoxPtr) const {
         if (!intoxPtr || !fields.intoxCurrentIntox.valid ||
             !fields.intoxMaxIntox.valid || !fields.intoxBarPercent.valid) return;
@@ -709,9 +718,12 @@ public:
         int32_t finalLvl = GetFinalStoryLevel();
         if (fields.runStoryLevel.valid && fields.runRoundInLevel.valid &&
             (sl < 1 || sl > finalLvl || rl < 0 || (rl > 2 && sl < finalLvl))) r.levelRoundInvalid = true;
-        if (fields.runLives.valid && fields.runMaxLives.valid &&
+        // 99 Showdowns in Hell has no lives and no starting hand (both read 0 there, live), so those
+        // checks only apply to the story levels.
+        const bool challenge = IsChallengeRun();
+        if (!challenge && fields.runLives.valid && fields.runMaxLives.valid &&
             (ml < 1 || lp <= 0 || lp > ml)) r.livesMismatch = true;
-        if (fields.runStartingHandSize.valid && (initH < 1 || initH > 5)) r.handSizeOutOfRange = true;
+        if (!challenge && fields.runStartingHandSize.valid && (initH < 1 || initH > 5)) r.handSizeOutOfRange = true;
 
         uintptr_t save = GetSaveMirrorPtr();
         if (save) {
@@ -771,7 +783,8 @@ public:
         }
         UpdateMilestoneFlag();
 
-        if (fields.runMaxLives.valid && Read(run + fields.runMaxLives.off, ml)) {
+        const bool challenge = IsChallengeRun();   // no lives / starting hand in 99 Showdowns in Hell
+        if (!challenge && fields.runMaxLives.valid && Read(run + fields.runMaxLives.off, ml)) {
             if (ml < 1 || ml > 99) {
                 ml = 3;
                 Write(run + fields.runMaxLives.off, ml);
@@ -780,11 +793,11 @@ public:
         } else {
             ml = 3;
         }
-        if (fields.runLives.valid && Read(run + fields.runLives.off, lp)) {
+        if (!challenge && fields.runLives.valid && Read(run + fields.runLives.off, lp)) {
             int32_t c = std::clamp(lp, 1, ml);
             if (c != lp) { Write(run + fields.runLives.off, c); ++fixes; }
         }
-        if (fields.runStartingHandSize.valid && Read(run + fields.runStartingHandSize.off, initH)) {
+        if (!challenge && fields.runStartingHandSize.valid && Read(run + fields.runStartingHandSize.off, initH)) {
             int32_t c = std::clamp(initH, 1, 5);
             if (c != initH) { Write(run + fields.runStartingHandSize.off, c); ++fixes; }
         }

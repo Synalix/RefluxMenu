@@ -1404,9 +1404,19 @@ void RenderRun(float y) {
            }, g.fSmall, true, L"Boot straight into a Match when changing Level/Round");
 
     y += 33.0f;
+    // 99 Showdowns in Hell runs as level 5 with its own save: switching it to a story level would
+    // turn the challenge save into a story save, so the row is locked there.
+    const bool challengeRun = g.mem.IsChallengeRun();
+    if (challengeRun) {
+        FillRR(D2D1::RectF(12.0f, y, PANEL_W - 12.0f, y + 29.0f), 6.0f, 0x14161F);
+        Text(L"Story Level", D2D1::RectF(20.0f, y, 196.0f, y + 29.0f), g.fSmall, 0x52586A);
+        AddTip(D2D1::RectF(20.0f, y + 4.0f, 120.0f, y + 25.0f),
+               L"99 Showdowns in Hell is running (level 5). Its level can't be changed from here");
+        Text(L"99 Showdowns", D2D1::RectF(150.0f, y, 256.0f, y + 29.0f), g.fSmall, 0x94A3B8,
+             DWRITE_TEXT_ALIGNMENT_TRAILING);
+    } else
     IntRow(y, L"Story Level (1-4)", RunFieldAddr(g.mem.fields.runStoryLevel), 1, 0, 1, 4,
-           L"Resets Round to 0 & applies selected Bar/Match spawn mode. Level 5 is the 99 Showdowns "
-           L"in Hell challenge: it is kept as it is, but can't be picked here", true,
+           L"Resets Round to 0 & applies selected Bar/Match spawn mode", true,
            [](int32_t) {
                uintptr_t run = LiveRunPtr();
                if (!run) return;
@@ -1419,8 +1429,10 @@ void RenderRun(float y) {
                g.mem.SetStageSpawnMode(g.cfg.spawnInBarOnStageEdit);
            }, g.mem.fields.runStoryLevel.valid);
     y += 33.0f;
-    IntRow(y, L"Round (0-2)", RunFieldAddr(g.mem.fields.runRoundInLevel), 1, 0, 0, 2,
-           L"0 = Round 1, 1 = Round 2, 2 = Round 3", true,
+    IntRow(y, challengeRun ? L"Round (0-98)" : L"Round (0-2)", RunFieldAddr(g.mem.fields.runRoundInLevel), 1,
+           challengeRun ? 10 : 0, 0, challengeRun ? 98 : 2,
+           challengeRun ? L"0 = Round 1 ... 98 = Round 99 of 99 Showdowns in Hell"
+                        : L"0 = Round 1, 1 = Round 2, 2 = Round 3", true,
            [](int32_t) {
                if (!LiveRunPtr()) return;
                g.mem.UpdateMilestoneFlag();

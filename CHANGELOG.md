@@ -1,4 +1,4 @@
-# Changelog
+﻿# Changelog
 
 Offsets updates for new game patches are not listed here. They're published in the
 [`offsets/`](offsets) folder and the menu downloads them on its own.
@@ -9,6 +9,9 @@ Offsets updates for new game patches are not listed here. They're published in t
   treated anything above 4 as broken: with Auto-Sync on, any edit during the challenge wrote level 4 into
   your challenge save, and Fix Save "repaired" level 5 down to 4. The menu now keeps level 5 as it is,
   the same way the game does, and doesn't limit the challenge's round count to 3.
+- **99 Showdowns in Hell no longer gets "fixed" into a broken run.** The challenge has no lives and no
+  starting hand, but Fix Save counted that as problems and gave it lives and a hand. The Story Level row is
+  locked while the challenge runs, and the Round row goes up to 98 there.
 - **Rounds Played now says "(Session)"**: the game doesn't store it in the save.
 - **A queued save restore can't be swapped for another one by mistake.** If the launcher and the in-game
   menu both queued a restore, the second one said "Queued" but the first backup was the one restored.
