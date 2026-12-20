@@ -28,7 +28,7 @@ namespace bb {
 
 // Release version. Also embedded in RefluxMenu.exe / RefluxCore.dll as "<Name>Version=X.Y.Z;"
 // so the launcher can read the real version of a file before installing it.
-#define REFLUX_APP_VERSION "1.1.1"
+#define REFLUX_APP_VERSION "1.1.2"
 constexpr const wchar_t* APP_NAME    = L"RefluxMenu";
 constexpr const wchar_t* APP_VERSION = L"" REFLUX_APP_VERSION;
 constexpr const char*    APP_VERSION_A = REFLUX_APP_VERSION;

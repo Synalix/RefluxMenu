@@ -3,7 +3,7 @@
 Offsets updates for new game patches are not listed here. They're published in the
 [`offsets/`](offsets) folder and the menu downloads them on its own.
 
-## Unreleased
+## v1.1.2
 
 - **99 Showdowns in Hell saves are safe again.** The challenge mode runs as story level 5, but the menu
   treated anything above 4 as broken: with Auto-Sync on, any edit during the challenge wrote level 4 into
