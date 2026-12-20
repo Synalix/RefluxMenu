@@ -5,11 +5,10 @@ Offsets updates for new game patches are not listed here. They're published in t
 
 ## Unreleased
 
-- **Players on the final level are safe again.** The game's last level is level 5, but the menu treated
-  anything above 4 as broken: with Auto-Sync on, any edit wrote level 4 into your save, and Fix Save
-  "repaired" level 5 down to 4. The menu now keeps level 5 as it is, the same way the game does.
-- **Player Level now says "(Session)".** The game works your level out from Total XP every time it loads
-  the save, so a level edit alone doesn't last. Raise Total XP for a level that sticks.
+- **99 Showdowns in Hell saves are safe again.** The challenge mode runs as story level 5, but the menu
+  treated anything above 4 as broken: with Auto-Sync on, any edit during the challenge wrote level 4 into
+  your challenge save, and Fix Save "repaired" level 5 down to 4. The menu now keeps level 5 as it is,
+  the same way the game does, and doesn't limit the challenge's round count to 3.
 - **Rounds Played now says "(Session)"**: the game doesn't store it in the save.
 - **A queued save restore can't be swapped for another one by mistake.** If the launcher and the in-game
   menu both queued a restore, the second one said "Queued" but the first backup was the one restored.

@@ -1289,14 +1289,14 @@ void RenderStats(float y) {
                }
            }, g.mem.fields.runMaxLives.valid);
     y += 33.0f;
-    // The game works the level out from Total XP whenever it loads the save (and on every XP
-    // gain it only ever raises it), so a level that doesn't match Total XP lasts this session only.
-    IntRow(y, L"Player Level (Session)", RunFieldAddr(g.mem.fields.runPlayerLevel), 1, 5, 1, 20,
-           L"The game works your level out from Total XP when it loads the save: raise Total XP for a level that lasts",
+    // Verified in Ghidra and live: the game's load takes PlayerLevel straight from the save
+    // (clamped 1..MaxLevel), it is not recomputed from Total XP, so the level is saved.
+    IntRow(y, L"Player Level", RunFieldAddr(g.mem.fields.runPlayerLevel), 1, 5, 1, 20,
+           L"Saved. Max intox, hand size and lives come from your level, so they update when the game loads",
            true, nullptr, g.mem.fields.runPlayerLevel.valid);
     y += 33.0f;
     IntRow(y, L"Total XP", RunFieldAddr(g.mem.fields.runTotalXP), 50, 500, 0, 999999,
-           L"Saved. Your Player Level follows it the next time the game loads the save", true, nullptr,
+           L"Saved. Editing it doesn't change your Player Level", true, nullptr,
            g.mem.fields.runTotalXP.valid);
     y += 33.0f;
     IntRow(y, L"Starting Hand (1-5)", RunFieldAddr(g.mem.fields.runStartingHandSize), 1, 0, 1, 5,
@@ -1405,8 +1405,8 @@ void RenderRun(float y) {
 
     y += 33.0f;
     IntRow(y, L"Story Level (1-4)", RunFieldAddr(g.mem.fields.runStoryLevel), 1, 0, 1, 4,
-           L"Resets Round to 0 & applies selected Bar/Match spawn mode. The game's final level (5) "
-           L"is kept as it is, but can't be picked here", true,
+           L"Resets Round to 0 & applies selected Bar/Match spawn mode. Level 5 is the 99 Showdowns "
+           L"in Hell challenge: it is kept as it is, but can't be picked here", true,
            [](int32_t) {
                uintptr_t run = LiveRunPtr();
                if (!run) return;
