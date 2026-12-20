@@ -12,6 +12,9 @@ Offsets updates for new game patches are not listed here. They're published in t
 - **99 Showdowns in Hell no longer gets "fixed" into a broken run.** The challenge has no lives and no
   starting hand, but Fix Save counted that as problems and gave it lives and a hand. The Story Level row is
   locked while the challenge runs, and the Round row goes up to 98 there.
+- **Round 3 of a story level is no longer "fixed" away.** After you win the third match of a level, the game
+  counts 3 wins while you collect the key. Fix Save and the Round row treated 3 as invalid and put you back
+  on round 3 to replay it. They now allow 0 to 3.
 - **Rounds Played now says "(Session)"**: the game doesn't store it in the save.
 - **A queued save restore can't be swapped for another one by mistake.** If the launcher and the in-game
   menu both queued a restore, the second one said "Queued" but the first backup was the one restored.

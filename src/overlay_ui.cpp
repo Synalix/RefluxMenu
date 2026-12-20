@@ -1,4 +1,4 @@
-#include "overlay_ui.h"
+﻿#include "overlay_ui.h"
 #include "app_config.h"
 #include "memory_backend.h"
 #include "github_updater.h"
@@ -1429,10 +1429,10 @@ void RenderRun(float y) {
                g.mem.SetStageSpawnMode(g.cfg.spawnInBarOnStageEdit);
            }, g.mem.fields.runStoryLevel.valid);
     y += 33.0f;
-    IntRow(y, challengeRun ? L"Round (0-98)" : L"Round (0-2)", RunFieldAddr(g.mem.fields.runRoundInLevel), 1,
-           challengeRun ? 10 : 0, 0, challengeRun ? 98 : 2,
+    IntRow(y, challengeRun ? L"Round (0-98)" : L"Round (0-3)", RunFieldAddr(g.mem.fields.runRoundInLevel), 1,
+           challengeRun ? 10 : 0, 0, challengeRun ? 98 : 3,
            challengeRun ? L"0 = Round 1 ... 98 = Round 99 of 99 Showdowns in Hell"
-                        : L"0 = Round 1, 1 = Round 2, 2 = Round 3", true,
+                        : L"0 = Round 1, 1 = Round 2, 2 = Round 3, 3 = all three won (key scene)", true,
            [](int32_t) {
                if (!LiveRunPtr()) return;
                g.mem.UpdateMilestoneFlag();
@@ -1625,7 +1625,7 @@ void RenderConfig(float y) {
     }
     y += 34.0f;
 
-    // Opacity stepper (exact percent storage — zero rounding drift)
+    // Opacity stepper (exact percent storage â€” zero rounding drift)
     D2D1_RECT_F opRow = D2D1::RectF(12, y, PANEL_W - 12, y + 30);
     FillRR(opRow, 6.0f, 0x181B25);
     int pct = std::clamp(g.cfg.opacityPercent, 55, 100);
@@ -1913,7 +1913,7 @@ void RenderPanel() {
     } else if (showDiscoverBanner) {
         FillRR(D2D1::RectF(12, bodyY, PANEL_W - 12, bodyY + 26), 6.0f, 0x3B1D2A);
         StrokeRR(D2D1::RectF(12, bodyY, PANEL_W - 12, bodyY + 26), 6.0f, 0xF59E0B, 1.0f);
-        Text(L"Offsets mismatch — run Auto-Discover?", D2D1::RectF(20, bodyY, PANEL_W - 134, bodyY + 26), g.fSmall, 0xFDE68A);
+        Text(L"Offsets mismatch â€” run Auto-Discover?", D2D1::RectF(20, bodyY, PANEL_W - 134, bodyY + 26), g.fSmall, 0xFDE68A);
         Button(D2D1::RectF(PANEL_W - 130, bodyY + 3, PANEL_W - 60, bodyY + 23), L"Discover",
                0xB45309, 0xD97706, 0xFFFFFF, []() { RunUserAutoDiscover(); }, g.fSmall);
         Button(D2D1::RectF(PANEL_W - 56, bodyY + 3, PANEL_W - 16, bodyY + 23), L"No",
