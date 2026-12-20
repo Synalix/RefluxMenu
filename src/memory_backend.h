@@ -32,6 +32,7 @@ namespace run_off {
     constexpr uintptr_t RoundInLevel        = 0x274; // int32 (0..2) CurrentLevelWinCount
     constexpr uintptr_t StartingHandSize    = 0x278; // int32 InitialActiveTrickCount
     constexpr uintptr_t BonusStartingHand   = 0x27C; // int32 InitialActiveTrickCountBonus
+    constexpr uintptr_t MainGameRule        = 0x2D0; // rule object read by SetCoin (holds MaxCoins)
     constexpr uintptr_t SaveData            = 0x3D8; // BCS_SaveGame* SaveData
     // Native (non-UPROPERTY) bools, confirmed from the game's execIsSaving/IsLoading/IsDirty thunks.
     // Reflection can't see these, so they always use these fixed offsets.
@@ -70,6 +71,19 @@ constexpr const char* kDrinkerStatusComp  = "BCS_DrinkerStatusComponent";
 constexpr const char* kRunStateClass      = "BCS_PlayerProgressSubsystem";
 constexpr const char* kSaveGameClass      = "BCS_SaveGame";
 constexpr uintptr_t kSubsystemMapStride   = 0x18;
+
+// Coin limit. The game's SetCoin (0x4E12810 in build 27430232) clamps every change to
+// [0, MainGameRule->MaxCoins], and that rule value is 999 (read live). Writing memory directly
+// skips SetCoin, so the menu clamps itself: GetMaxCoins() reads the live rule value and falls
+// back to this when it can't.
+constexpr int32_t kMaxCoins = 999;
+
+// AlcoholMax as the save stores it (CurrentAlcoholMax + PersistentAlcoholMaxBonus). Never below 1:
+// a zero or negative max would make the game divide by zero / bust instantly on load.
+inline int32_t EffectiveMaxIntox(int32_t baseAlc, int32_t permBonus) {
+    int64_t sum = static_cast<int64_t>(baseAlc) + static_cast<int64_t>(permBonus);
+    return static_cast<int32_t>(std::clamp<int64_t>(sum, 1, INT32_MAX));
+}
 
 namespace match_off {
     constexpr uintptr_t IsGamePhase         = 0x58;  // uint8 bIsGamePhase (on BCS_GamePhaseSubsystem)
@@ -195,6 +209,39 @@ struct RunSnapshot {
     int32_t maxSoulSlots = 5;
     uint8_t searchInProgress = 0;
     uint8_t searchWin = 0;
+    // Which objects the values belong to. Undo refuses to write them into anything else
+    // (another run, a save that was loaded since).
+    uintptr_t runPtr = 0;
+    uintptr_t savePtr = 0;
+    // Only the values the user actually changed are put back (bit i = kSnapFields[i],
+    // kSnapSearchBit = the save's search state). Everything else the game advanced since
+    // (rounds, XP, level) is left alone, so Undo never rolls the run back to a mixed state.
+    uint32_t touched = 0;
+};
+
+constexpr uint32_t kSnapSearchBit = 1u << 31;
+
+struct SnapField {
+    FieldOff ResolvedFields::* field;
+    int32_t RunSnapshot::* value;
+};
+
+inline const SnapField kSnapFields[] = {
+    { &ResolvedFields::runStoryLevel,          &RunSnapshot::storyLevel },
+    { &ResolvedFields::runRoundInLevel,        &RunSnapshot::roundInLevel },
+    { &ResolvedFields::runTotalRoundsPlayed,   &RunSnapshot::totalRoundsPlayed },
+    { &ResolvedFields::runHighestRoundCleared, &RunSnapshot::highestRoundCleared },
+    { &ResolvedFields::runCoins,               &RunSnapshot::coins },
+    { &ResolvedFields::runLives,               &RunSnapshot::lives },
+    { &ResolvedFields::runMaxLives,            &RunSnapshot::maxLives },
+    { &ResolvedFields::runPlayerLevel,         &RunSnapshot::playerLevel },
+    { &ResolvedFields::runTotalXP,             &RunSnapshot::totalXP },
+    { &ResolvedFields::runBaseMaxIntox,        &RunSnapshot::baseMaxIntox },
+    { &ResolvedFields::runPermIntoxBonus,      &RunSnapshot::permIntoxBonus },
+    { &ResolvedFields::runStartingHandSize,    &RunSnapshot::startingHandSize },
+    { &ResolvedFields::runBonusStartingHand,   &RunSnapshot::bonusStartingHand },
+    { &ResolvedFields::runBaseMaxHandSize,     &RunSnapshot::baseMaxHandSize },
+    { &ResolvedFields::runMaxSoulSlots,        &RunSnapshot::maxSoulSlots },
 };
 
 class MemorySession {
@@ -282,6 +329,8 @@ public:
         gamePhaseCache_ = {};
         runCls_ = 0;
         saveCls_ = 0;
+        ruleCls_ = 0;
+        ruleMaxCoinsOff_ = 0;
         frame_ = FrameCache{};
     }
 
@@ -475,6 +524,42 @@ public:
         return (saving != 0) || (loading != 0);
     }
 
+    // The game copies the save into the run object at startup (seen live on the startup screen),
+    // so this is normally false. It is true only while the run object still holds nothing (no
+    // save yet, or a load in progress): then nothing may be synced or "fixed" (level 1 / 1 life)
+    // into the save mirror.
+    bool IsRunBlank(uintptr_t run) const {
+        if (!run) return true;
+        int32_t sl = 0, pl = 0;
+        bool haveSl = fields.runStoryLevel.valid && Read(run + fields.runStoryLevel.off, sl);
+        bool havePl = fields.runPlayerLevel.valid && Read(run + fields.runPlayerLevel.off, pl);
+        if (!haveSl && !havePl) return false; // nothing to judge by
+        return (!haveSl || sl == 0) && (!havePl || pl == 0);
+    }
+
+    // The game's own coin limit (MainGameRule.MaxCoins). The field is found by name through
+    // reflection on the rule object's class, so a wrong pointer or a moved field yields the
+    // fallback instead of a garbage limit.
+    int32_t GetMaxCoins() const {
+        uintptr_t run = GetRunStatePtr();
+        uintptr_t rule = 0, cls = 0;
+        if (!run || !Read(run + run_off::MainGameRule, rule) || rule < 0x10000ULL || rule > 0x7FFFFFFFFFFFULL ||
+            !Read(rule + 0x10, cls) || !cls) {
+            return kMaxCoins;
+        }
+        if (cls != ruleCls_) {
+            ruleCls_ = cls;
+            ruleMaxCoinsOff_ = 0;
+            std::unordered_map<std::string, ReflectedProp> props;
+            WalkUStructProperties(cls, props);
+            auto it = props.find("MaxCoins");
+            if (it != props.end()) ruleMaxCoinsOff_ = it->second.offset;
+        }
+        int32_t v = 0;
+        if (ruleMaxCoinsOff_ && Read(rule + ruleMaxCoinsOff_, v) && v >= 1 && v <= 100000000) return v;
+        return kMaxCoins;
+    }
+
     void RecalcIntoxPercent(uintptr_t intoxPtr) const {
         if (!intoxPtr || !fields.intoxCurrentIntox.valid ||
             !fields.intoxMaxIntox.valid || !fields.intoxBarPercent.valid) return;
@@ -504,7 +589,7 @@ public:
     // or directly into a Match (bInProgress=0).
     bool SetStageSpawnMode(bool spawnInBar) const {
         uintptr_t save = GetSaveMirrorPtr();
-        if (!save || IsSaveBusy()) return false;
+        if (!save || IsSaveBusy() || IsRunBlank(GetRunStatePtr())) return false;
         if (spawnInBar) {
             int32_t maxSc = 4;
             if (fields.saveSearchMax.valid) {
@@ -531,7 +616,7 @@ public:
     bool SyncLiveToSaveMirror() const {
         uintptr_t run = GetRunStatePtr();
         uintptr_t save = GetSaveMirrorPtr();
-        if (!run || !save || IsSaveBusy()) return false;
+        if (!run || !save || IsSaveBusy() || IsRunBlank(run)) return false;
 
         int32_t v = 0;
         if (fields.runStoryLevel.valid && fields.saveStoryLevel.valid && Read(run + fields.runStoryLevel.off, v))
@@ -554,9 +639,7 @@ public:
             fields.saveBaseMaxIntox.valid && fields.savePermIntoxBonus.valid &&
             Read(run + fields.runBaseMaxIntox.off, baseAlc) &&
             Read(run + fields.runPermIntoxBonus.off, permBonus)) {
-            int64_t sum = static_cast<int64_t>(baseAlc) + static_cast<int64_t>(permBonus);
-            int32_t eff = static_cast<int32_t>(std::clamp<int64_t>(sum, INT32_MIN, INT32_MAX));
-            Write(save + fields.saveBaseMaxIntox.off, eff);
+            Write(save + fields.saveBaseMaxIntox.off, EffectiveMaxIntox(baseAlc, permBonus));
             Write(save + fields.savePermIntoxBonus.off, permBonus);
         }
 
@@ -607,8 +690,7 @@ public:
                 Read(save + fields.saveLives.off, sLp) && sLp != lp) r.livesMismatch = true;
             if (fields.saveBaseMaxIntox.valid && fields.runBaseMaxIntox.valid && fields.runPermIntoxBonus.valid &&
                 Read(save + fields.saveBaseMaxIntox.off, sAlc)) {
-                int64_t expected = static_cast<int64_t>(baseAlc) + static_cast<int64_t>(permAlc);
-                if (sAlc != static_cast<int32_t>(std::clamp<int64_t>(expected, INT32_MIN, INT32_MAX))) {
+                if (sAlc != EffectiveMaxIntox(baseAlc, permAlc)) {
                     r.alcoholMaxDesync = true;
                 }
             }
@@ -636,6 +718,10 @@ public:
         }
         if (IsSaveBusy()) {
             outMsg = L"Game is saving/loading — try again in a moment.";
+            return false;
+        }
+        if (IsRunBlank(run)) {
+            outMsg = L"No run loaded yet: continue or start a run first.";
             return false;
         }
 
@@ -713,6 +799,8 @@ public:
         rd(fields.runBaseMaxHandSize, s.baseMaxHandSize);
         rd(fields.runMaxSoulSlots, s.maxSoulSlots);
         uintptr_t save = GetSaveMirrorPtr();
+        s.runPtr = run;
+        s.savePtr = save;
         if (save) {
             if (fields.saveSearchInProgress.valid) Read(save + fields.saveSearchInProgress.off, s.searchInProgress);
             if (fields.saveSearchWin.valid)        Read(save + fields.saveSearchWin.off, s.searchWin);
@@ -721,38 +809,52 @@ public:
         return true;
     }
 
-    bool RestoreRunSnapshot(const RunSnapshot& s, int* outChanged = nullptr) const {
+    // True if the undo point still belongs to the run/save that is loaded now.
+    bool SnapshotMatchesLive(const RunSnapshot& s) const {
         if (!s.valid) return false;
         uintptr_t run = GetRunStatePtr();
-        if (!run || IsSaveBusy()) return false;
+        if (!run || run != s.runPtr || IsRunBlank(run)) return false;
+        uintptr_t save = GetSaveMirrorPtr();
+        if (save && s.savePtr && save != s.savePtr) return false;
+        // The run object is reused for every run, so a new run is spotted by its round counter
+        // going backwards (unless the user edited that counter themselves).
+        uint32_t roundsBit = 1u << 2; // kSnapFields[2] = runTotalRoundsPlayed
+        int32_t rounds = 0;
+        if (!(s.touched & roundsBit) && fields.runTotalRoundsPlayed.valid &&
+            Read(run + fields.runTotalRoundsPlayed.off, rounds) && rounds < s.totalRoundsPlayed) return false;
+        return true;
+    }
+
+    // Records that the value at `addr` (inside the run object) is about to be changed by the user.
+    void MarkSnapshotTouched(RunSnapshot& s, uintptr_t addr) const {
+        if (!s.valid || !addr || addr < s.runPtr) return;
+        uintptr_t off = addr - s.runPtr;
+        for (size_t i = 0; i < _countof(kSnapFields); ++i) {
+            const FieldOff& f = fields.*(kSnapFields[i].field);
+            if (f.valid && f.off == off) s.touched |= (1u << i);
+        }
+    }
+
+    bool RestoreRunSnapshot(const RunSnapshot& s, int* outChanged = nullptr) const {
+        if (!SnapshotMatchesLive(s)) return false;
+        uintptr_t run = GetRunStatePtr();
+        if (!run || IsSaveBusy() || IsRunBlank(run)) return false;
         int changed = 0;
-        auto writeIfDiff = [&](const FieldOff& f, int32_t target) {
-            if (!f.valid) return;
+        for (size_t i = 0; i < _countof(kSnapFields); ++i) {
+            if (!(s.touched & (1u << i))) continue;
+            const FieldOff& f = fields.*(kSnapFields[i].field);
+            if (!f.valid) continue;
+            int32_t target = s.*(kSnapFields[i].value);
             uintptr_t addr = run + f.off;
             int32_t cur = 0;
             if (!Read(addr, cur) || cur != target) {
                 Write(addr, target);
                 ++changed;
             }
-        };
-        writeIfDiff(fields.runStoryLevel, s.storyLevel);
-        writeIfDiff(fields.runRoundInLevel, s.roundInLevel);
-        writeIfDiff(fields.runTotalRoundsPlayed, s.totalRoundsPlayed);
-        writeIfDiff(fields.runHighestRoundCleared, s.highestRoundCleared);
-        writeIfDiff(fields.runCoins, s.coins);
-        writeIfDiff(fields.runLives, s.lives);
-        writeIfDiff(fields.runMaxLives, s.maxLives);
-        writeIfDiff(fields.runPlayerLevel, s.playerLevel);
-        writeIfDiff(fields.runTotalXP, s.totalXP);
-        writeIfDiff(fields.runBaseMaxIntox, s.baseMaxIntox);
-        writeIfDiff(fields.runPermIntoxBonus, s.permIntoxBonus);
-        writeIfDiff(fields.runStartingHandSize, s.startingHandSize);
-        writeIfDiff(fields.runBonusStartingHand, s.bonusStartingHand);
-        writeIfDiff(fields.runBaseMaxHandSize, s.baseMaxHandSize);
-        writeIfDiff(fields.runMaxSoulSlots, s.maxSoulSlots);
+        }
         UpdateMilestoneFlag();
         uintptr_t save = GetSaveMirrorPtr();
-        if (save) {
+        if (save && (s.touched & kSnapSearchBit)) {
             if (fields.saveSearchInProgress.valid) Write(save + fields.saveSearchInProgress.off, s.searchInProgress);
             if (fields.saveSearchWin.valid)        Write(save + fields.saveSearchWin.off, s.searchWin);
         }
@@ -1163,6 +1265,8 @@ private:
     mutable SubsystemCache gamePhaseCache_;
     mutable uintptr_t runCls_ = 0;
     mutable uintptr_t saveCls_ = 0;
+    mutable uintptr_t ruleCls_ = 0;
+    mutable uintptr_t ruleMaxCoinsOff_ = 0;
 
     struct FrameCache {
         bool on = false;

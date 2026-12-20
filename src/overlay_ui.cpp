@@ -468,7 +468,7 @@ void ApplyFreezes() {
     }
     if (g.freezeLives && g.mem.fields.runLives.valid) {
         uintptr_t run = g.mem.GetRunStatePtr();
-        if (run) {
+        if (run && !g.mem.IsRunBlank(run)) {
             int32_t ml = 3, cur = 0;
             if (g.mem.fields.runMaxLives.valid) g.mem.Read<int32_t>(run + g.mem.fields.runMaxLives.off, ml);
             if (ml < 1) ml = 3;
@@ -662,8 +662,30 @@ void DrawEditBox(const D2D1_RECT_F& r) {
 // so an edit committed after a match/level change never writes through a stale pointer.
 using AddrFn = std::function<uintptr_t()>;
 
+// While the run object holds nothing (no save yet, or mid-load) rows show "--" and take no edits,
+// so nothing blank can be synced over the real save.
+uintptr_t LiveRunPtr() {
+    uintptr_t run = g.mem.GetRunStatePtr();
+    return (run && !g.mem.IsRunBlank(run)) ? run : 0;
+}
+
 AddrFn RunFieldAddr(const FieldOff& f) {
-    return [&f]() { return MemorySession::FieldAddr(g.mem.GetRunStatePtr(), f); };
+    return [&f]() { return MemorySession::FieldAddr(LiveRunPtr(), f); };
+}
+
+// Call right before changing a run value: takes the undo point if there is none, or if the old
+// one belongs to another run / an older load, and records which value changes. Undo only puts
+// back what was recorded here.
+void PrepareUndo(uintptr_t addr) {
+    if (!g.mem.SnapshotMatchesLive(g.runSnapshot)) {
+        g.runSnapshot = RunSnapshot{};
+        g.mem.CaptureRunSnapshot(g.runSnapshot);
+    }
+    g.mem.MarkSnapshotTouched(g.runSnapshot, addr);
+}
+
+void PrepareUndoSearchState() {
+    if (g.runSnapshot.valid) g.runSnapshot.touched |= kSnapSearchBit;
 }
 
 uintptr_t ActiveIntoxPtr(bool femme) {
@@ -716,7 +738,7 @@ void IntRow(float y, const std::wstring& label, AddrFn resolve, int32_t stepSm, 
                     Toast(L"Value moved (match/level changed) - edit discarded");
                     return;
                 }
-                if (syncSave && !g.runSnapshot.valid) g.mem.CaptureRunSnapshot(g.runSnapshot);
+                if (syncSave) PrepareUndo(now);
                 g.mem.Write<int32_t>(now, nv);
                 if (onAfterWrite) onAfterWrite(nv);
                 if (syncSave && g.cfg.autoSyncSave) g.mem.SyncLiveToSaveMirror();
@@ -730,8 +752,15 @@ void IntRow(float y, const std::wstring& label, AddrFn resolve, int32_t stepSm, 
         if (!addr) return;
         int32_t c = 0;
         if (g.mem.Read<int32_t>(addr, c)) {
-            int32_t nv = std::clamp(c + d, minV, maxV);
-            if (nv != c && syncSave && !g.runSnapshot.valid) g.mem.CaptureRunSnapshot(g.runSnapshot);
+            if (maxV < minV) return;
+            // Steps never push past the row's limits, and a value already outside them (set by
+            // the game itself) only moves by the step: it is never snapped to the limit.
+            int64_t n = static_cast<int64_t>(c) + d;
+            if (d > 0) n = std::min<int64_t>(n, std::max<int64_t>(maxV, c));
+            else       n = std::max<int64_t>(n, std::min<int64_t>(minV, c));
+            int32_t nv = static_cast<int32_t>(n);
+            if (nv == c) return;
+            if (syncSave) PrepareUndo(addr);
             g.mem.Write<int32_t>(addr, nv);
             if (onAfterWrite) onAfterWrite(nv);
             if (syncSave && g.cfg.autoSyncSave) g.mem.SyncLiveToSaveMirror();
@@ -1166,27 +1195,30 @@ void RenderStats(float y) {
     }
     float w3 = (PANEL_W - 36.0f) / 3.0f;
 
-    Button(D2D1::RectF(12, y, 12 + w3, y + 28), L"+1k Coins", 0x3D2E10, 0xB45309, 0xFDE68A,
+    Button(D2D1::RectF(12, y, 12 + w3, y + 28), L"Max Coins", 0x3D2E10, 0xB45309, 0xFDE68A,
            []() {
-               uintptr_t run = g.mem.GetRunStatePtr();
+               uintptr_t run = LiveRunPtr();
                if (!run || !g.mem.fields.runCoins.valid) { Toast(L"No active run"); return; }
+               uintptr_t addr = run + g.mem.fields.runCoins.off;
                int32_t c = 0;
-               if (g.mem.Read(run + g.mem.fields.runCoins.off, c)) {
-                   if (!g.runSnapshot.valid) g.mem.CaptureRunSnapshot(g.runSnapshot);
-                   g.mem.Write<int32_t>(run + g.mem.fields.runCoins.off, c + 1000);
+               if (g.mem.Read(addr, c)) {
+                   int32_t maxC = g.mem.GetMaxCoins();
+                   if (c >= maxC) { Toast(L"Coins already at the maximum"); return; }
+                   PrepareUndo(addr);
+                   g.mem.Write<int32_t>(addr, maxC);
                    if (g.cfg.autoSyncSave) g.mem.SyncLiveToSaveMirror();
-                   Toast(L"+1000 Coins");
+                   Toast(L"Coins set to " + std::to_wstring(maxC) + L" (game maximum)");
                }
            }, nullptr, run != 0 && g.mem.fields.runCoins.valid,
-           g.mem.fields.runCoins.valid ? L"Adds 1,000 coins to current run" : L"Offset unavailable for this game version");
+           g.mem.fields.runCoins.valid ? L"Sets coins to the game's maximum (999)" : L"Offset unavailable for this game version");
 
     Button(D2D1::RectF(18 + w3, y, 18 + 2 * w3, y + 28), L"Full Lives", 0x164E3B, 0x059669, 0xD1FAE5,
            []() {
-               uintptr_t run = g.mem.GetRunStatePtr();
+               uintptr_t run = LiveRunPtr();
                if (!run || !g.mem.fields.runLives.valid) { Toast(L"No active run"); return; }
                int32_t m = 3;
                if (g.mem.fields.runMaxLives.valid) g.mem.Read(run + g.mem.fields.runMaxLives.off, m);
-               if (!g.runSnapshot.valid) g.mem.CaptureRunSnapshot(g.runSnapshot);
+               PrepareUndo(run + g.mem.fields.runLives.off);
                g.mem.Write<int32_t>(run + g.mem.fields.runLives.off, std::max<int32_t>(1, m));
                if (g.cfg.autoSyncSave) g.mem.SyncLiveToSaveMirror();
                Toast(L"Lives refilled");
@@ -1206,8 +1238,9 @@ void RenderStats(float y) {
     y += 34.0f;
     ToggleRow(y, L"Freeze Lives", g.freezeLives, nullptr, L"Keeps Lives locked at Max Lives");
     y += 36.0f;
-    IntRow(y, L"Coins", RunFieldAddr(g.mem.fields.runCoins), 50, 500, 0, 9999999,
-           L"", true, nullptr, g.mem.fields.runCoins.valid);
+    int32_t maxCoins = g.mem.GetMaxCoins();
+    IntRow(y, L"Coins", RunFieldAddr(g.mem.fields.runCoins), 10, 100, 0, maxCoins,
+           L"0 to " + std::to_wstring(maxCoins) + L" (the game's limit)", true, nullptr, g.mem.fields.runCoins.valid);
     y += 33.0f;
     IntRow(y, L"Lives (1..Max)", RunFieldAddr(g.mem.fields.runLives), 1, 5, 1, curMaxLives,
            L"Clamped to 1..MaxLives to prevent save/candle mismatch", true, nullptr, g.mem.fields.runLives.valid);
@@ -1215,10 +1248,11 @@ void RenderStats(float y) {
     IntRow(y, L"Max Lives (Session)", RunFieldAddr(g.mem.fields.runMaxLives), 1, 5, 1, 99,
            L"Session-only (not stored in .sav); clamps Lives if lowered", true,
            [](int32_t newMax) {
-               uintptr_t run = g.mem.GetRunStatePtr();
+               uintptr_t run = LiveRunPtr();
                if (!run || !g.mem.fields.runLives.valid) return;
                int32_t lp = 1;
                if (g.mem.Read(run + g.mem.fields.runLives.off, lp) && lp > newMax) {
+                   g.mem.MarkSnapshotTouched(g.runSnapshot, run + g.mem.fields.runLives.off);
                    g.mem.Write<int32_t>(run + g.mem.fields.runLives.off, std::max<int32_t>(1, newMax));
                }
            }, g.mem.fields.runMaxLives.valid);
@@ -1274,7 +1308,7 @@ void RenderRun(float y) {
                if (g.runSnapshot.valid) {
                    g.runSnapshot.valid = false;
                    Toast(L"Undo point cleared");
-               } else if (g.mem.CaptureRunSnapshot(g.runSnapshot)) {
+               } else if (LiveRunPtr() && g.mem.CaptureRunSnapshot(g.runSnapshot)) {
                    Toast(L"Undo point saved (click Undo Edits to restore)");
                } else {
                    Toast(L"No active run");
@@ -1295,7 +1329,12 @@ void RenderRun(float y) {
                        ? (L"Undid edits (" + std::to_wstring(changed) + L" value" + (changed > 1 ? L"s" : L"") + L" restored)")
                        : L"Already at saved values (undo cleared)");
                } else {
-                   Toast(L"No undo point or game busy saving");
+                   if (!g.mem.SnapshotMatchesLive(g.runSnapshot)) {
+                       g.runSnapshot = RunSnapshot{};
+                       Toast(L"Undo point was from another run or load: cleared, nothing changed");
+                   } else {
+                       Toast(L"Game busy saving: try Undo again in a moment");
+                   }
                }
            }, g.fSmall, run != 0 && g.runSnapshot.valid,
            L"Reverts Run & Stats edits back to the saved Undo point");
@@ -1332,18 +1371,23 @@ void RenderRun(float y) {
     IntRow(y, L"Story Level (1-4)", RunFieldAddr(g.mem.fields.runStoryLevel), 1, 0, 1, 4,
            L"Resets Round to 0 & applies selected Bar/Match spawn mode", true,
            [](int32_t) {
-               uintptr_t run = g.mem.GetRunStatePtr();
+               uintptr_t run = LiveRunPtr();
                if (!run) return;
-               if (g.mem.fields.runRoundInLevel.valid) g.mem.Write<int32_t>(run + g.mem.fields.runRoundInLevel.off, 0);
+               if (g.mem.fields.runRoundInLevel.valid) {
+                   g.mem.MarkSnapshotTouched(g.runSnapshot, run + g.mem.fields.runRoundInLevel.off);
+                   g.mem.Write<int32_t>(run + g.mem.fields.runRoundInLevel.off, 0);
+               }
                g.mem.UpdateMilestoneFlag();
+               PrepareUndoSearchState();
                g.mem.SetStageSpawnMode(g.cfg.spawnInBarOnStageEdit);
            }, g.mem.fields.runStoryLevel.valid);
     y += 33.0f;
     IntRow(y, L"Round (0-2)", RunFieldAddr(g.mem.fields.runRoundInLevel), 1, 0, 0, 2,
            L"0 = Round 1, 1 = Round 2, 2 = Round 3", true,
            [](int32_t) {
-               if (!g.mem.GetRunStatePtr()) return;
+               if (!LiveRunPtr()) return;
                g.mem.UpdateMilestoneFlag();
+               PrepareUndoSearchState();
                g.mem.SetStageSpawnMode(g.cfg.spawnInBarOnStageEdit);
            }, g.mem.fields.runRoundInLevel.valid);
     y += 33.0f;
@@ -1353,10 +1397,18 @@ void RenderRun(float y) {
     IntRow(y, L"Highest Round Cleared", RunFieldAddr(g.mem.fields.runHighestRoundCleared), 1, 5, 0, 9999,
            L"", true, nullptr, g.mem.fields.runHighestRoundCleared.valid);
     y += 33.0f;
-    IntRow(y, L"Base Max Intoxication", RunFieldAddr(g.mem.fields.runBaseMaxIntox), 5, 25, 1, 9999,
+    // Base + Perm Bonus is the max the save stores: keep it >= 1 whichever of the two is edited.
+    int32_t baseAlc = 15, permAlc = 0;
+    if (uintptr_t lr = LiveRunPtr()) {
+        if (g.mem.fields.runBaseMaxIntox.valid)   g.mem.Read(lr + g.mem.fields.runBaseMaxIntox.off, baseAlc);
+        if (g.mem.fields.runPermIntoxBonus.valid) g.mem.Read(lr + g.mem.fields.runPermIntoxBonus.off, permAlc);
+    }
+    int32_t baseMin = std::clamp<int32_t>(1 - permAlc, 1, 9999);
+    int32_t permMin = std::clamp<int32_t>(1 - baseAlc, -500, 5000);
+    IntRow(y, L"Base Max Intoxication", RunFieldAddr(g.mem.fields.runBaseMaxIntox), 5, 25, baseMin, 9999,
            L"Base before Perm Bonus (Save stores Base + Perm Bonus)", true, nullptr, g.mem.fields.runBaseMaxIntox.valid);
     y += 33.0f;
-    IntRow(y, L"Permanent Intox Bonus", RunFieldAddr(g.mem.fields.runPermIntoxBonus), 5, 25, -500, 5000,
+    IntRow(y, L"Permanent Intox Bonus", RunFieldAddr(g.mem.fields.runPermIntoxBonus), 5, 25, permMin, 5000,
            L"Signed +/- modifier added to Base Max Intoxication", true, nullptr, g.mem.fields.runPermIntoxBonus.valid);
     y += 33.0f;
     IntRow(y, L"Base Max Hand Size", RunFieldAddr(g.mem.fields.runBaseMaxHandSize), 1, 5, 1, 30,
@@ -2139,6 +2191,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     g.gameHwnd = nullptr;
                     g.discoverPromptDismissed = false;
                     if (g.edit.active) EndInlineEdit(false);
+                }
+                // A run ended or another save was loaded: the undo point no longer fits it.
+                if (g.runSnapshot.valid && !g.mem.SnapshotMatchesLive(g.runSnapshot)) {
+                    g.runSnapshot = RunSnapshot{};
                 }
 
                 // Animate slide-out Exit button ('X') after TOOLTIP_DELAY_MS hover on '-'

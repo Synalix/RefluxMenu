@@ -28,7 +28,7 @@ namespace bb {
 
 // Release version. Also embedded in RefluxMenu.exe / RefluxCore.dll as "<Name>Version=X.Y.Z;"
 // so the launcher can read the real version of a file before installing it.
-#define REFLUX_APP_VERSION "1.0.0"
+#define REFLUX_APP_VERSION "1.0.1"
 constexpr const wchar_t* APP_NAME    = L"RefluxMenu";
 constexpr const wchar_t* APP_VERSION = L"" REFLUX_APP_VERSION;
 constexpr const char*    APP_VERSION_A = REFLUX_APP_VERSION;
@@ -1147,10 +1147,36 @@ inline std::vector<std::wstring> ListSavFiles(const std::wstring& dir) {
     return out;
 }
 
+// Every save this game writes is an Unreal SaveGame file, which starts with "GVAS". A file that
+// doesn't (empty, cut short while the game was writing it) must never become a backup or be
+// restored over a working save.
+inline bool IsValidSavFile(const std::wstring& path) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER size{};
+    char magic[4] = {};
+    DWORD n = 0;
+    bool ok = GetFileSizeEx(h, &size) && size.QuadPart > 16 &&
+              ReadFile(h, magic, 4, &n, nullptr) && n == 4 && memcmp(magic, "GVAS", 4) == 0;
+    CloseHandle(h);
+    return ok;
+}
+
+inline bool FilesIdentical(const std::wstring& a, const std::wstring& b);
+
+// Deletes a backup folder this code created (its .sav files and the folder itself).
+inline void RemoveBackupDir(const std::wstring& dir) {
+    for (const auto& name : ListSavFiles(dir)) DeleteFileW((dir + L"\\" + name).c_str());
+    RemoveDirectoryW(dir.c_str());
+}
+
 // suffix is appended to the timestamp tag (e.g. L"_auto"); a unique folder is always created,
 // so two backups in the same second no longer merge into one folder.
+// requireValid=false is only for the safety copy taken right before a restore: if the current
+// saves are already damaged, they are still kept as they are instead of blocking the restore.
 inline bool CreateGameSaveBackup(std::wstring& outMsg, const std::wstring& suffix = L"",
-                                 std::wstring* outTag = nullptr) {
+                                 std::wstring* outTag = nullptr, bool requireValid = true) {
     std::wstring srcDir = GetGameSaveDir();
     if (!DirExistsW(srcDir)) {
         outMsg = L"Game save folder not found.";
@@ -1173,15 +1199,31 @@ inline bool CreateGameSaveBackup(std::wstring& outMsg, const std::wstring& suffi
         tag = std::wstring(stamp) + L"_" + std::to_wstring(n) + suffix;
         dstDir = GetSaveBackupsDir() + L"\\" + tag;
     }
+    if (DirExistsW(dstDir)) { // never write into (or clean up) an existing backup
+        outMsg = L"Backup failed: too many backups in the same second, try again.";
+        return false;
+    }
     EnsureDirW(dstDir);
 
+    // The game may be writing a save right now (it autosaves on entering a run or match). A copy
+    // only counts if it is a complete SaveGame file and matches the source byte for byte;
+    // otherwise it is retried a few times. A backup that isn't complete is deleted whole: a
+    // partial backup, restored later, would mix files from two points in time.
     int copied = 0;
     for (const auto& name : files) {
-        if (CopyFileW((srcDir + L"\\" + name).c_str(), (dstDir + L"\\" + name).c_str(), FALSE)) ++copied;
+        std::wstring src = srcDir + L"\\" + name, dst = dstDir + L"\\" + name;
+        bool good = false;
+        for (int attempt = 0; attempt < 5 && !good; ++attempt) {
+            if (attempt > 0) Sleep(200);
+            good = CopyFileW(src.c_str(), dst.c_str(), FALSE) && (!requireValid || IsValidSavFile(dst)) &&
+                   (FilesIdentical(src, dst) || (!requireValid && ReadTextFile(src).empty() && ReadTextFile(dst).empty()));
+        }
+        if (!good) break;
+        ++copied;
     }
     if (copied != static_cast<int>(files.size())) {
-        outMsg = L"Backup incomplete: copied " + std::to_wstring(copied) + L"/" + std::to_wstring(files.size()) + L" .sav files";
-        if (copied == 0) RemoveDirectoryW(dstDir.c_str());
+        RemoveBackupDir(dstDir);
+        outMsg = L"Backup failed: a save file was busy or incomplete (the game may be saving). Nothing was kept, try again.";
         return false;
     }
     if (outTag) *outTag = tag;
@@ -1216,6 +1258,7 @@ inline bool WaitForSaveFilesUnlocked(DWORD timeoutMs) {
 }
 
 inline bool FilesIdentical(const std::wstring& a, const std::wstring& b) {
+    // Small binary files (a few KB); ReadTextFile reads them in binary mode.
     std::string da = ReadTextFile(a), db = ReadTextFile(b);
     return !da.empty() && da == db;
 }
@@ -1234,9 +1277,9 @@ inline bool SaveSetsIdentical(const std::wstring& dirA, const std::wstring& dirB
 // Replaces the game's .sav files with the ones in srcDir as close to all-or-nothing as the file
 // system allows: every file is first copied next to its target (.reflux_tmp), and only once all
 // copies succeeded are they renamed over the originals (an atomic rename per file, never a
-// half-written .sav). Returns how many files were swapped in.
+// half-written .sav). Returns how many files were swapped in; swappedNames gets their names.
 inline size_t StageAndSwapSaveFiles(const std::wstring& srcDir, const std::vector<std::wstring>& names,
-                                    const std::wstring& dstDir) {
+                                    const std::wstring& dstDir, std::vector<std::wstring>* swappedNames = nullptr) {
     std::vector<std::wstring> staged;
     for (const auto& name : names) {
         std::wstring tmp = dstDir + L"\\" + name + L".reflux_tmp";
@@ -1252,6 +1295,7 @@ inline size_t StageAndSwapSaveFiles(const std::wstring& srcDir, const std::vecto
         if (MoveFileExW(staged[i].c_str(), (dstDir + L"\\" + names[i]).c_str(),
                         MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
             ++swapped;
+            if (swappedNames) swappedNames->push_back(names[i]);
         } else {
             DeleteFileW(staged[i].c_str());
         }
@@ -1274,6 +1318,12 @@ inline bool RestoreGameSaveBackup(const std::wstring& tag, std::wstring& outMsg)
     if (backupFiles.empty()) {
         outMsg = L"No .sav files in selected backup.";
         return false;
+    }
+    for (const auto& name : backupFiles) {
+        if (!IsValidSavFile(srcDir + L"\\" + name)) {
+            outMsg = L"Backup " + tag + L" looks damaged (" + name + L" is not a complete save file). Nothing was changed.";
+            return false;
+        }
     }
 
     // Leftovers of an interrupted restore.
@@ -1303,21 +1353,36 @@ inline bool RestoreGameSaveBackup(const std::wstring& tag, std::wstring& outMsg)
             safetyTag = existing.front();
         } else {
             std::wstring bkMsg;
-            if (!CreateGameSaveBackup(bkMsg, L"_before_restore", &safetyTag)) {
+            if (!CreateGameSaveBackup(bkMsg, L"_before_restore", &safetyTag, false)) {
                 outMsg = L"Restore aborted: could not back up current saves first (" + bkMsg + L")";
                 return false;
             }
         }
     }
 
-    size_t swapped = StageAndSwapSaveFiles(srcDir, backupFiles, dstDir);
+    std::vector<std::wstring> swappedNames;
+    size_t swapped = StageAndSwapSaveFiles(srcDir, backupFiles, dstDir, &swappedNames);
     if (swapped != backupFiles.size()) {
-        // Never leave a mix of old and restored files: put the previous saves back.
+        // Never leave a mix of old and restored files. Only the files that were actually replaced
+        // are undone: those that existed before come back from the safety backup, those that
+        // didn't are removed again (they are copies; the backup still has them).
         bool rolledBack = true;
-        if (swapped > 0 && !safetyTag.empty()) {
-            std::wstring safetyDir = GetSaveBackupsDir() + L"\\" + safetyTag;
-            std::vector<std::wstring> prev = ListSavFiles(safetyDir);
-            rolledBack = StageAndSwapSaveFiles(safetyDir, prev, dstDir) == prev.size();
+        if (swapped > 0) {
+            std::wstring safetyDir = safetyTag.empty() ? L"" : GetSaveBackupsDir() + L"\\" + safetyTag;
+            std::vector<std::wstring> putBack;
+            for (const auto& name : swappedNames) {
+                bool existedBefore = std::find(currentFiles.begin(), currentFiles.end(), name) != currentFiles.end();
+                if (!existedBefore) {
+                    if (!DeleteFileW((dstDir + L"\\" + name).c_str())) rolledBack = false;
+                } else if (!safetyDir.empty() && FileExistsW(safetyDir + L"\\" + name)) {
+                    putBack.push_back(name);
+                } else {
+                    rolledBack = false;
+                }
+            }
+            if (!putBack.empty() && StageAndSwapSaveFiles(safetyDir, putBack, dstDir) != putBack.size()) {
+                rolledBack = false;
+            }
         }
         outMsg = L"Restore failed (a save file is locked or read-only). " +
                  std::wstring(rolledBack ? L"Your saves were left unchanged." : L"Could not undo: previous saves are in ") +

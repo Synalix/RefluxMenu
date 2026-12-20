@@ -3,6 +3,25 @@
 Offsets updates for new game patches are not listed here. They're published in the
 [`offsets/`](offsets) folder and the menu downloads them on its own.
 
+## v1.0.1
+
+Safety fixes for save editing and save backups. Update recommended.
+
+- **Coins stop at 999**, the game's own limit. The old **+1k Coins** button is now **Max Coins**, and
+  the Coins field no longer accepts more than 999. If you already have more than that, the menu leaves it alone.
+- **Undo is safer.** It now puts back only the values you changed, so it no longer rewinds rounds, XP or
+  levels you earned since. If you start a new run, the old undo point is dropped instead of being
+  applied to the new run.
+- **Max intoxication can't drop to 0 or below.** Base Max Intoxication and Permanent Intox Bonus now
+  keep their total at 1 or more, because a save with a max of 0 could break the next match.
+- **Backups are checked.** A backup only counts if every save file copied completely. If the game was
+  saving at that moment, the backup is retried and, if it still fails, thrown away instead of being kept half-done.
+- **Damaged backups are never loaded.** Before loading a backup, every file in it is checked. If one
+  is broken, your current saves are not touched.
+- **Failed loads undo themselves properly.** If a save file is locked while a backup is loading, every
+  file goes back to how it was, including files the backup would have added.
+- Your current saves can still be backed up and replaced even if they are already damaged.
+
 ## v1.0.0
 
 First public release.
