@@ -3,6 +3,17 @@
 Offsets updates for new game patches are not listed here. They're published in the
 [`offsets/`](offsets) folder and the menu downloads them on its own.
 
+## v1.1.1
+
+- **Updates download the parts they need.** The in-game menu now downloads only the updated
+  `RefluxCore.dll`. The launcher downloads its new `RefluxMenu.exe` plus the two DLLs from the release and
+  installs those into the game right away. The DLLs built into `RefluxMenu.exe` are only used the very
+  first time you install. Every download is checked (checksum and version) before anything is replaced.
+- **If an update is already out when you click Install**, the launcher installs that newer version
+  straight from GitHub instead of the older copy inside your download.
+- **Max intoxication stops at 99**, the game's own limit. Base Max Intoxication and Permanent Intox Bonus
+  can no longer add up to more than that, and the save never gets a bigger value than the game allows.
+
 ## v1.1.0
 
 - **One file to download.** `RefluxMenu.exe` now has everything built in: no zip, nothing to unzip.

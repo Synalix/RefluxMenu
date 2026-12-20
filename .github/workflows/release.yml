@@ -35,9 +35,9 @@ jobs:
           # GitHub shows a SHA-256 for every release file, and the in-app updater checks it,
           # so no separate checksum files are published.
           New-Item -ItemType Directory dist | Out-Null
-          # Players download RefluxMenu.exe only: RefluxCore.dll and version.dll are built into it, and
-          # both updaters of v1.1.0+ use it. The loose DLLs stay attached because v1.0.x updaters
-          # download them (in-game: RefluxCore.dll; launcher: all three). Never drop them.
+          # Players download RefluxMenu.exe once (both DLLs are built into it for the first install).
+          # Updates download the loose DLLs: in-game RefluxCore.dll, the launcher all three files.
+          # Never drop any of them.
           Copy-Item build/RefluxMenu.exe, build/RefluxCore.dll, build/version.dll dist/
           # Refuse to publish an exe that doesn't carry both DLLs byte for byte.
           Add-Type -TypeDefinition @"

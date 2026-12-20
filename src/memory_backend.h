@@ -78,11 +78,18 @@ constexpr uintptr_t kSubsystemMapStride   = 0x18;
 // back to this when it can't.
 constexpr int32_t kMaxCoins = 999;
 
-// AlcoholMax as the save stores it (CurrentAlcoholMax + PersistentAlcoholMaxBonus). Never below 1:
-// a zero or negative max would make the game divide by zero / bust instantly on load.
-inline int32_t EffectiveMaxIntox(int32_t baseAlc, int32_t permBonus) {
+// Max intoxication limit, MainGameRule->MaxAlcoholMax = 99 (read live). The game clamps with it in
+// build 27430232: the AlcoholMax setter (0x4E05E50) keeps RunState AlcoholMax in [0, 99], the
+// total-max setter (0x4E12650) keeps AlcoholMax + PersistentAlcoholMaxBonus in [0, 99], and the
+// effective-max getter (0x4E07E..) clamps the sum to [0, 99]. GetMaxAlcoholMax() reads it live.
+constexpr int32_t kMaxAlcoholMax = 99;
+
+// AlcoholMax as the save stores it (CurrentAlcoholMax + PersistentAlcoholMaxBonus), within the
+// game's limit. Never below 1: a zero or negative max would make the game divide by zero / bust
+// instantly on load.
+inline int32_t EffectiveMaxIntox(int32_t baseAlc, int32_t permBonus, int32_t maxAlcoholMax = kMaxAlcoholMax) {
     int64_t sum = static_cast<int64_t>(baseAlc) + static_cast<int64_t>(permBonus);
-    return static_cast<int32_t>(std::clamp<int64_t>(sum, 1, INT32_MAX));
+    return static_cast<int32_t>(std::clamp<int64_t>(sum, 1, std::max<int32_t>(1, maxAlcoholMax)));
 }
 
 namespace match_off {
@@ -330,7 +337,7 @@ public:
         runCls_ = 0;
         saveCls_ = 0;
         ruleCls_ = 0;
-        ruleMaxCoinsOff_ = 0;
+        ruleOffs_.clear();
         frame_ = FrameCache{};
     }
 
@@ -537,28 +544,33 @@ public:
         return (!haveSl || sl == 0) && (!havePl || pl == 0);
     }
 
-    // The game's own coin limit (MainGameRule.MaxCoins). The field is found by name through
-    // reflection on the rule object's class, so a wrong pointer or a moved field yields the
-    // fallback instead of a garbage limit.
-    int32_t GetMaxCoins() const {
+    // An int32 of the game's rule asset (MainGameRule), found by name through reflection on the
+    // rule object's class, so a wrong pointer or a moved field yields the fallback instead of a
+    // garbage value. Values outside [lo, hi] also yield the fallback.
+    int32_t GetRuleInt(const char* name, int32_t fallback, int32_t lo, int32_t hi) const {
         uintptr_t run = GetRunStatePtr();
         uintptr_t rule = 0, cls = 0;
         if (!run || !Read(run + run_off::MainGameRule, rule) || rule < 0x10000ULL || rule > 0x7FFFFFFFFFFFULL ||
             !Read(rule + 0x10, cls) || !cls) {
-            return kMaxCoins;
+            return fallback;
         }
         if (cls != ruleCls_) {
             ruleCls_ = cls;
-            ruleMaxCoinsOff_ = 0;
+            ruleOffs_.clear();
             std::unordered_map<std::string, ReflectedProp> props;
             WalkUStructProperties(cls, props);
-            auto it = props.find("MaxCoins");
-            if (it != props.end()) ruleMaxCoinsOff_ = it->second.offset;
+            for (auto& p : props) ruleOffs_[p.first] = p.second.offset;
         }
+        auto it = ruleOffs_.find(name);
         int32_t v = 0;
-        if (ruleMaxCoinsOff_ && Read(rule + ruleMaxCoinsOff_, v) && v >= 1 && v <= 100000000) return v;
-        return kMaxCoins;
+        if (it != ruleOffs_.end() && it->second && Read(rule + it->second, v) && v >= lo && v <= hi) return v;
+        return fallback;
     }
+
+    // The game's coin limit (MainGameRule.MaxCoins, 999).
+    int32_t GetMaxCoins() const { return GetRuleInt("MaxCoins", kMaxCoins, 1, 100000000); }
+    // The game's max intoxication limit (MainGameRule.MaxAlcoholMax, 99).
+    int32_t GetMaxAlcoholMax() const { return GetRuleInt("MaxAlcoholMax", kMaxAlcoholMax, 1, 100000); }
 
     void RecalcIntoxPercent(uintptr_t intoxPtr) const {
         if (!intoxPtr || !fields.intoxCurrentIntox.valid ||
@@ -639,7 +651,7 @@ public:
             fields.saveBaseMaxIntox.valid && fields.savePermIntoxBonus.valid &&
             Read(run + fields.runBaseMaxIntox.off, baseAlc) &&
             Read(run + fields.runPermIntoxBonus.off, permBonus)) {
-            Write(save + fields.saveBaseMaxIntox.off, EffectiveMaxIntox(baseAlc, permBonus));
+            Write(save + fields.saveBaseMaxIntox.off, EffectiveMaxIntox(baseAlc, permBonus, GetMaxAlcoholMax()));
             Write(save + fields.savePermIntoxBonus.off, permBonus);
         }
 
@@ -690,7 +702,7 @@ public:
                 Read(save + fields.saveLives.off, sLp) && sLp != lp) r.livesMismatch = true;
             if (fields.saveBaseMaxIntox.valid && fields.runBaseMaxIntox.valid && fields.runPermIntoxBonus.valid &&
                 Read(save + fields.saveBaseMaxIntox.off, sAlc)) {
-                if (sAlc != EffectiveMaxIntox(baseAlc, permAlc)) {
+                if (sAlc != EffectiveMaxIntox(baseAlc, permAlc, GetMaxAlcoholMax())) {
                     r.alcoholMaxDesync = true;
                 }
             }
@@ -1266,7 +1278,7 @@ private:
     mutable uintptr_t runCls_ = 0;
     mutable uintptr_t saveCls_ = 0;
     mutable uintptr_t ruleCls_ = 0;
-    mutable uintptr_t ruleMaxCoinsOff_ = 0;
+    mutable std::unordered_map<std::string, uintptr_t> ruleOffs_;
 
     struct FrameCache {
         bool on = false;

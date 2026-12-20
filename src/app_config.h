@@ -28,7 +28,7 @@ namespace bb {
 
 // Release version. Also embedded in RefluxMenu.exe / RefluxCore.dll as "<Name>Version=X.Y.Z;"
 // so the launcher can read the real version of a file before installing it.
-#define REFLUX_APP_VERSION "1.1.0"
+#define REFLUX_APP_VERSION "1.1.1"
 constexpr const wchar_t* APP_NAME    = L"RefluxMenu";
 constexpr const wchar_t* APP_VERSION = L"" REFLUX_APP_VERSION;
 constexpr const char*    APP_VERSION_A = REFLUX_APP_VERSION;
@@ -651,8 +651,8 @@ inline std::string ReadEmbeddedVersion(const std::wstring& path, const char* nam
 }
 
 // --- Single-file launcher: the two DLLs travel inside RefluxMenu.exe as RCDATA resources ---
-// (src/app.rc). Install and the restore helper write them out to payload\<version>\ first;
-// the in-game updater takes the core out of a downloaded RefluxMenu.exe.
+// (src/app.rc), used only for the first install. Updates always download the DLLs from the
+// release (github_updater.h) and install them straight away; nothing downloaded is kept.
 constexpr int IDR_EMBEDDED_CORE = 101; // RefluxCore.dll
 constexpr int IDR_EMBEDDED_STUB = 102; // version.dll
 
@@ -669,15 +669,6 @@ inline bool LoadRcData(HMODULE mod, int id, std::string& out) {
     return true;
 }
 
-// Reads an embedded DLL out of an exe file on disk without running it.
-inline bool LoadRcDataFromFile(const std::wstring& exePath, int id, std::string& out) {
-    HMODULE m = LoadLibraryExW(exePath.c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
-    if (!m) return false;
-    bool ok = LoadRcData(m, id, out);
-    FreeLibrary(m);
-    return ok;
-}
-
 inline bool LooksLikePe(const std::string& b) {
     return b.size() >= 4096 && b[0] == 'M' && b[1] == 'Z';
 }
@@ -688,15 +679,31 @@ inline std::wstring GetPayloadDir() {
     return dir;
 }
 
-// Makes the launcher's RefluxCore.dll and version.dll available as files. They come from the
-// exe's own resources (files next to the exe are only used by builds without them). The core
-// must carry this launcher's version stamp, so Install can never pick up a mismatched core.
+// Deletes payload folders of other versions (in-use files simply fail to delete).
+inline void PrunePayloads(const std::string& keepVersion) {
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = FindFirstFileW((GetPayloadDir() + L"\\*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        std::wstring n = fd.cFileName;
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || n == L"." || n == L".." || n == Utf8ToWide(keepVersion)) continue;
+        std::wstring old = GetPayloadDir() + L"\\" + n;
+        DeleteFileW((old + L"\\" + CORE_DLL_NAME).c_str());
+        DeleteFileW((old + L"\\version.dll").c_str());
+        RemoveDirectoryW(old.c_str());
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
+// Writes the RefluxCore.dll and version.dll built into this exe to payload\<version>\ for the
+// first install (files next to the exe are only used by builds without them). The core must
+// carry this launcher's version stamp, so Install can never pick up a mismatched core.
 inline bool PrepareLauncherPayload(HMODULE exe, const std::string& version, std::wstring& coreOut,
                                    std::wstring& stubOut, std::wstring& err) {
+    std::wstring dir = GetPayloadDir() + L"\\" + Utf8ToWide(version);
     struct Item { int id; const wchar_t* name; const char* stamp; std::wstring* out; };
     Item items[] = { { IDR_EMBEDDED_CORE, CORE_DLL_NAME, "RefluxCore", &coreOut },
                      { IDR_EMBEDDED_STUB, L"version.dll", nullptr, &stubOut } };
-    std::wstring dir = GetPayloadDir() + L"\\" + Utf8ToWide(version);
     std::wstring side = GetModuleDir(exe);
     for (Item& it : items) {
         std::string bytes;
@@ -726,20 +733,7 @@ inline bool PrepareLauncherPayload(HMODULE exe, const std::string& version, std:
         }
         *it.out = dst;
     }
-    // Payloads of other versions are no longer needed (in-use ones simply fail to delete).
-    WIN32_FIND_DATAW fd{};
-    HANDLE h = FindFirstFileW((GetPayloadDir() + L"\\*").c_str(), &fd);
-    if (h != INVALID_HANDLE_VALUE) {
-        do {
-            std::wstring n = fd.cFileName;
-            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || n == L"." || n == L".." || n == Utf8ToWide(version)) continue;
-            std::wstring old = GetPayloadDir() + L"\\" + n;
-            DeleteFileW((old + L"\\" + CORE_DLL_NAME).c_str());
-            DeleteFileW((old + L"\\version.dll").c_str());
-            RemoveDirectoryW(old.c_str());
-        } while (FindNextFileW(h, &fd));
-        FindClose(h);
-    }
+    PrunePayloads(version);
     return true;
 }
 

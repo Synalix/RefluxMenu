@@ -100,6 +100,7 @@ struct State {
     GameDetection game;              // launcher: where the game is and which Steam build
     ULONGLONG lastDetectMs = 0;
     bool launcherUpdateStarted = false;
+    bool installAfterLauncherUpdate = false; // Install was clicked while a newer release was out
     bool autoUpdateStarted = false;
     bool launcherRestartPending = false;
     ULONGLONG restartArmedUntil = 0; // second click window for "Restart" (apply a staged update)
@@ -580,6 +581,31 @@ void StartLauncherSelfUpdate() {
     g.updater.StartLauncherUpdateAsync(LauncherExePath());
 }
 
+// After a launcher update: installs the RefluxCore.dll and version.dll that update just downloaded
+// from the release into the game (when Auto-Start is installed, or Install was what started the
+// update), then deletes them. Never uses the DLLs built into this exe: those are older.
+// Returns false (and toasts) only when an install was due and failed.
+bool InstallDownloadedDlls(const UpdateInfo& up) {
+    bool due = g.installAfterLauncherUpdate || IsInstalledInGame(g.cfg);
+    g.installAfterLauncherUpdate = false;
+    bool ok = true;
+    if (due) {
+        RefreshGameDetection();
+        std::wstring msg;
+        if (g.game.binDir.empty()) {
+            msg = L"Game not found: the new launcher will offer Install once it is";
+            ok = false;
+        } else {
+            ok = SafeInstallOrUpdate(g.cfg, up.launcherStub, up.launcherCore, up.latestVersion, msg);
+            g.cachedInstalled = IsInstalledInGame(g.cfg);
+            if (g.cachedInstalled) SetInstallMarker(true);
+        }
+        if (!ok) Toast(msg);
+    }
+    GitHubUpdater::DeleteDownloadedDlls(up.launcherCore, up.launcherStub);
+    return ok;
+}
+
 void RestartLauncher() {
     std::wstring exe = LauncherExePath();
     std::wstring cmd = L"\"" + exe + L"\"";
@@ -959,7 +985,7 @@ void RenderLauncher() {
     bool canInstall = ghNewer ? (up.status == UpdateStatus::UpdateAvailable && GitHubUpdater::HasLauncherAssets(up))
                               : !launcherOutdated;
     std::wstring installLabel =
-          ghNewer ? (L"Update Launcher to v" + Utf8ToWide(up.latestVersion) + L" First")
+          ghNewer ? (L"Install v" + Utf8ToWide(up.latestVersion) + L" From GitHub")
         : launcherOutdated ? (L"Installed v" + Utf8ToWide(installedVer) + L" is newer than this launcher")
         : (installed && installedVer == APP_VERSION_A) ? L"Refresh Auto-Start Files  (v" + std::wstring(APP_VERSION) + L")"
         : installed ? (L"Update Auto-Start to v" + std::wstring(APP_VERSION) + L"  (Backup + Verify)")
@@ -976,6 +1002,9 @@ void RenderLauncher() {
                }
                if (VersionIsNewer(u.latestVersion, APP_VERSION_A)) {
                    if (u.status == UpdateStatus::UpdateAvailable && GitHubUpdater::HasLauncherAssets(u)) {
+                       // The user asked to install while a newer release is out: that release's
+                       // DLLs are downloaded and installed, never the older ones in this exe.
+                       g.installAfterLauncherUpdate = true;
                        StartLauncherSelfUpdate();
                        Toast(L"v" + Utf8ToWide(u.latestVersion) + L" is on GitHub: updating the launcher first");
                        return;
@@ -990,7 +1019,8 @@ void RenderLauncher() {
                    Toast(L"Game not found: install it with Steam or start it once");
                    return;
                }
-               // Both DLLs come out of this exe (checked against its version) before installing.
+               // The DLLs downloaded by the last launcher update, or on first install the ones built into
+               // this exe; either way checked against this launcher's version.
                std::wstring stubSrc, coreSrc, msg;
                if (!PrepareLauncherPayload(g.hInst, APP_VERSION_A, coreSrc, stubSrc, msg)) {
                    Toast(msg);
@@ -1001,9 +1031,9 @@ void RenderLauncher() {
                if (g.cachedInstalled) SetInstallMarker(true);
                Toast(msg);
            }, g.fBody, canInstall,
-           ghNewer ? L"A newer RefluxMenu is on GitHub: the launcher updates itself, then installs it"
+           ghNewer ? L"A newer RefluxMenu is on GitHub: downloads it, installs it into the game and updates the launcher"
            : launcherOutdated ? L"The game already has a newer version than this launcher; nothing to install"
-                              : L"Checks versions, then installs the files built into RefluxMenu.exe");
+                              : L"Checks versions, then installs RefluxCore.dll and version.dll into the game");
 
     float half = (LAUNCHER_W - 36.0f) * 0.5f;
     Button(D2D1::RectF(14, 198, 14 + half, 228),
@@ -1399,18 +1429,23 @@ void RenderRun(float y) {
     IntRow(y, L"Highest Round Cleared", RunFieldAddr(g.mem.fields.runHighestRoundCleared), 1, 5, 0, 9999,
            L"", true, nullptr, g.mem.fields.runHighestRoundCleared.valid);
     y += 33.0f;
-    // Base + Perm Bonus is the max the save stores: keep it >= 1 whichever of the two is edited.
+    // Base + Perm Bonus is the max the save stores. The game keeps Base in [0, MaxAlcoholMax] and
+    // Base + Perm Bonus in [0, MaxAlcoholMax] (99); the menu also keeps the sum >= 1.
     int32_t baseAlc = 15, permAlc = 0;
     if (uintptr_t lr = LiveRunPtr()) {
         if (g.mem.fields.runBaseMaxIntox.valid)   g.mem.Read(lr + g.mem.fields.runBaseMaxIntox.off, baseAlc);
         if (g.mem.fields.runPermIntoxBonus.valid) g.mem.Read(lr + g.mem.fields.runPermIntoxBonus.off, permAlc);
     }
-    int32_t baseMin = std::clamp<int32_t>(1 - permAlc, 1, 9999);
-    int32_t permMin = std::clamp<int32_t>(1 - baseAlc, -500, 5000);
-    IntRow(y, L"Base Max Intoxication", RunFieldAddr(g.mem.fields.runBaseMaxIntox), 5, 25, baseMin, 9999,
-           L"Base before Perm Bonus (Save stores Base + Perm Bonus)", true, nullptr, g.mem.fields.runBaseMaxIntox.valid);
+    int32_t maxAlc = g.mem.GetMaxAlcoholMax();
+    int32_t baseMin = std::clamp<int32_t>(1 - permAlc, 1, maxAlc);
+    int32_t baseMax = std::clamp<int32_t>(maxAlc - permAlc, 1, maxAlc);
+    int32_t permMin = std::clamp<int32_t>(1 - baseAlc, -maxAlc, maxAlc);
+    int32_t permMax = std::clamp<int32_t>(maxAlc - baseAlc, -maxAlc, maxAlc);
+    IntRow(y, L"Base Max Intoxication", RunFieldAddr(g.mem.fields.runBaseMaxIntox), 5, 25, baseMin, baseMax,
+           L"Base before Perm Bonus. The game caps Base + Perm Bonus at " + std::to_wstring(maxAlc),
+           true, nullptr, g.mem.fields.runBaseMaxIntox.valid);
     y += 33.0f;
-    IntRow(y, L"Permanent Intox Bonus", RunFieldAddr(g.mem.fields.runPermIntoxBonus), 5, 25, permMin, 5000,
+    IntRow(y, L"Permanent Intox Bonus", RunFieldAddr(g.mem.fields.runPermIntoxBonus), 5, 25, permMin, permMax,
            L"Signed +/- modifier added to Base Max Intoxication", true, nullptr, g.mem.fields.runPermIntoxBonus.valid);
     y += 33.0f;
     IntRow(y, L"Base Max Hand Size", RunFieldAddr(g.mem.fields.runBaseMaxHandSize), 1, 5, 1, 30,
@@ -1832,7 +1867,7 @@ void RenderPanel() {
         if (offer && !launcherMode) {
             Button(actRect, L"Download", 0x0369A1, 0x0284C7, 0xFFFFFF, []() { g.updater.StartDownloadAsync(); }, g.fSmall);
         } else if (offer && GitHubUpdater::HasLauncherAssets(ui)) {
-            // The launcher updates itself (one exe with both DLLs inside); the game copy is then installed from it.
+            // The launcher downloads the new exe and both DLLs; the game copy is then installed from those DLLs.
             Button(actRect, L"Update", 0x0369A1, 0x0284C7, 0xFFFFFF, []() { StartLauncherSelfUpdate(); }, g.fSmall);
         } else if (staged) {
             bool armed = GetTickCount64() < g.restartArmedUntil;
@@ -2163,12 +2198,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                         }
                     }
 
-                    // The launcher updates itself when the user clicks Update (or in Auto mode);
-                    // it restarts into the new launcher once its files are in place.
+                    // The launcher updates itself when the user clicks Update (or in Auto mode),
+                    // installs the DLLs it downloaded into the game, then restarts into the new
+                    // launcher. If that install failed, it stays here so the message is seen.
                     UpdateInfo up = g.updater.GetSnapshot();
                     if (up.status == UpdateStatus::LauncherReady && !g.launcherRestartPending) {
                         g.launcherRestartPending = true;
-                        if (g.view == ViewState::Launcher) {
+                        bool installed = InstallDownloadedDlls(up);
+                        if (installed && g.view == ViewState::Launcher) {
                             RestartLauncher();
                             return 0;
                         }
