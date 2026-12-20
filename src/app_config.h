@@ -183,6 +183,13 @@ inline std::wstring GetSaveBackupsDir() {
     return dir;
 }
 
+// The launcher a self-update replaced, kept as a fallback (one version).
+inline std::wstring GetLauncherBackupDir() {
+    std::wstring dir = GetAppDataDir() + L"\\launcher_backup";
+    EnsureDirW(dir);
+    return dir;
+}
+
 inline std::wstring GetGameSaveDir() {
     PWSTR localLow = nullptr;
     std::wstring out;

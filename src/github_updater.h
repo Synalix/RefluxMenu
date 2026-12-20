@@ -186,8 +186,8 @@ public:
     }
 
     // Launcher update: downloads RefluxMenu.exe, RefluxCore.dll and version.dll from the release
-    // and verifies each (SHA-256, version stamps). The exe replaces the running one (renamed to
-    // .old, which Windows allows). The DLLs are written to staging\launcher-update\ and handed to
+    // and verifies each (SHA-256, version stamps). The exe replaces the running one, which is
+    // moved (Windows allows renaming a running exe) to launcher_backup\ as the fallback. The DLLs are written to staging\launcher-update\ and handed to
     // the UI (launcherCore/launcherStub), which installs them into the game before restarting and
     // then deletes them (InstallDownloadedDlls). Any failure keeps the current version. Loose DLLs
     // left next to the exe by the old zip download are moved aside. On success: LauncherReady.
@@ -224,8 +224,15 @@ public:
                 SetError(L"Launcher update: cannot write to the launcher folder");
                 return;
             }
-            std::wstring oldPath = exePath + L".old";
+            // The running exe can be renamed but not deleted. Move it straight into the backup
+            // folder (works on the same drive); otherwise park it as .old next to the exe and the
+            // next start moves it there.
+            std::wstring oldPath = LauncherBackupPath(std::string(APP_VERSION_A));
             if (!MoveFileExW(exePath.c_str(), oldPath.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+                oldPath = exePath + L".old";
+                if (!MoveFileExW(exePath.c_str(), oldPath.c_str(), MOVEFILE_REPLACE_EXISTING)) oldPath.clear();
+            }
+            if (oldPath.empty()) {
                 DeleteFileW(newPath.c_str());
                 DeleteDownloadedDlls(dlCore, dlStub);
                 SetError(L"Launcher update: the launcher file is in use, kept the current version");
@@ -238,6 +245,7 @@ public:
                 SetError(L"Launcher update: could not place the new launcher, kept the current version");
                 return;
             }
+            if (oldPath != exePath + L".old") PruneLauncherBackups(oldPath);
             // Old zip layout: RefluxCore.dll + version.dll next to the exe. Only ours (a stamped
             // core older than this version) are moved aside; cleanup deletes them next start.
             std::wstring dir = exePath.substr(0, exePath.find_last_of(L"\\/"));
@@ -262,15 +270,58 @@ public:
         RemoveDirectoryW((GetStagingDir() + L"\\launcher-update").c_str());
     }
 
-    // Removes the files a previous launcher self-update renamed aside.
+    // %APPDATA%\RefluxMenu\launcher_backup\RefluxMenu-v<ver>.exe
+    static std::wstring LauncherBackupPath(const std::string& ver) {
+        return GetLauncherBackupDir() + L"\\RefluxMenu-v" + Utf8ToWide(ver.empty() ? "previous" : ver) + L".exe";
+    }
+
+    // Keeps only `keep` in the backup folder.
+    static void PruneLauncherBackups(const std::wstring& keep) {
+        std::wstring dir = GetLauncherBackupDir();
+        WIN32_FIND_DATAW fd;
+        HANDLE h = FindFirstFileW((dir + L"\\RefluxMenu-v*.exe").c_str(), &fd);
+        if (h == INVALID_HANDLE_VALUE) return;
+        do {
+            std::wstring p = dir + L"\\" + fd.cFileName;
+            if (_wcsicmp(p.c_str(), keep.c_str()) != 0) DeleteFileW(p.c_str());
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+
+    // Tidies up after a launcher self-update, in the background: the previous launcher left as .old
+    // next to the exe goes to the backup folder, older backups and other leftovers are deleted. The
+    // previous launcher may still be closing (its file stays locked until then), so this retries
+    // for up to 20 s.
     static void CleanupLauncherUpdateLeftovers(const std::wstring& exePath) {
-        std::wstring dir = exePath.substr(0, exePath.find_last_of(L"\\/"));
-        for (const std::wstring& n : { exePath.substr(dir.size() + 1), std::wstring(CORE_DLL_NAME), std::wstring(L"version.dll") }) {
-            DeleteFileW((dir + L"\\" + n + L".old").c_str());
-            DeleteFileW((dir + L"\\" + n + L".new").c_str());
-        }
         std::wstring dl = GetStagingDir() + L"\\launcher-update";
         DeleteDownloadedDlls(dl + L"\\" + CORE_DLL_NAME, dl + L"\\version.dll");
+        std::thread([exePath]() {
+            std::wstring dir = exePath.substr(0, exePath.find_last_of(L"\\/"));
+            std::wstring oldExe = exePath + L".old";
+            std::wstring self = LauncherBackupPath(std::string(APP_VERSION_A));
+            for (int tries = 0; tries < 40; ++tries) {
+                bool pending = false;
+                if (FileExistsW(oldExe)) {
+                    std::wstring dest = LauncherBackupPath(ReadEmbeddedVersion(oldExe, "RefluxMenu"));
+                    if (MoveFileExW(oldExe.c_str(), dest.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) {
+                        PruneLauncherBackups(dest);
+                    } else {
+                        pending = true;
+                    }
+                }
+                for (const std::wstring& n : { exePath.substr(dir.size() + 1), std::wstring(CORE_DLL_NAME), std::wstring(L"version.dll") }) {
+                    for (const wchar_t* ext : { L".new", L".old" }) {
+                        std::wstring p = dir + L"\\" + n + ext;
+                        if (p == oldExe) continue;
+                        if (FileExistsW(p) && !DeleteFileW(p.c_str())) pending = true;
+                    }
+                }
+                if (!pending) break;
+                Sleep(500);
+            }
+            // A backup of this very version is no fallback (left by a reinstall of the same version).
+            if (FileExistsW(self)) DeleteFileW(self.c_str());
+        }).detach();
     }
 
 private:

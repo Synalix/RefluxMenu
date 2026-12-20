@@ -3,6 +3,12 @@
 Offsets updates for new game patches are not listed here. They're published in the
 [`offsets/`](offsets) folder and the menu downloads them on its own.
 
+## Unreleased
+
+- **Updating no longer leaves a `.old` file next to RefluxMenu.exe.** The previous version is kept as a
+  fallback in `%APPDATA%\RefluxMenu\launcher_backup` instead (only the last one). A `.old` file left by
+  an earlier update is moved there the next time you start the menu.
+
 ## v1.1.2
 
 - **99 Showdowns in Hell saves are safe again.** The challenge mode runs as story level 5, but the menu
