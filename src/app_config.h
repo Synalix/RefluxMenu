@@ -28,7 +28,7 @@ namespace bb {
 
 // Release version. Also embedded in RefluxMenu.exe / RefluxCore.dll as "<Name>Version=X.Y.Z;"
 // so the launcher can read the real version of a file before installing it.
-#define REFLUX_APP_VERSION "1.1.3"
+#define REFLUX_APP_VERSION "1.1.4"
 constexpr const wchar_t* APP_NAME    = L"RefluxMenu";
 constexpr const wchar_t* APP_VERSION = L"" REFLUX_APP_VERSION;
 constexpr const char*    APP_VERSION_A = REFLUX_APP_VERSION;
@@ -53,6 +53,9 @@ struct OffsetsConfig {
     // each time offsets for that same build are corrected (see offsets/<build>.json in the repo).
     std::string gameBuild = "27430232";
     int offsetsVersion = 1;
+    // "<PE TimeDateStamp>-<SizeOfImage>" of that build's exe. Recognizes the build of a copy
+    // that has no Steam manifest ("" = unknown).
+    std::string exeId = "8ED99CFF-93DE000";
     uintptr_t rvaRunManager   = 0x89A1348;
     uintptr_t rvaMatchManager = 0x899E630;
     uintptr_t rvaFNamePool    = 0x884DB10;
@@ -488,6 +491,7 @@ inline bool SaveOffsetsConfig(const OffsetsConfig& o, const std::wstring& path) 
         "  \"schemaVersion\": \"%s\",\n"
         "  \"gameBuild\": \"%s\",\n"
         "  \"offsetsVersion\": %d,\n"
+        "  \"exeId\": \"%s\",\n"
         "  \"rvaRunManager\": \"0x%llX\",\n"
         "  \"rvaMatchManager\": \"0x%llX\",\n"
         "  \"rvaFNamePool\": \"0x%llX\",\n"
@@ -504,6 +508,7 @@ inline bool SaveOffsetsConfig(const OffsetsConfig& o, const std::wstring& path) 
         o.schemaVersion.c_str(),
         o.gameBuild.c_str(),
         o.offsetsVersion,
+        o.exeId.c_str(),
         static_cast<unsigned long long>(o.rvaRunManager),
         static_cast<unsigned long long>(o.rvaMatchManager),
         static_cast<unsigned long long>(o.rvaFNamePool),
@@ -531,6 +536,11 @@ inline bool ParseOffsetsJson(const std::string& txt, OffsetsConfig& o) {
     };
     ExtractJsonString(txt, "schemaVersion", o.schemaVersion);
     ExtractJsonString(txt, "gameBuild", o.gameBuild);
+    // Files written before exeId existed: known for the built-in build, unknown for any other.
+    if (!ExtractJsonString(txt, "exeId", o.exeId)) {
+        const OffsetsConfig builtIn;
+        o.exeId = (o.gameBuild == builtIn.gameBuild) ? builtIn.exeId : std::string();
+    }
     // offsetsVersion is a bare JSON number.
     size_t k = txt.find("\"offsetsVersion\"");
     if (k != std::string::npos) {
@@ -567,22 +577,37 @@ inline OffsetsConfig LoadOffsetsFromFile(const std::wstring& path, bool createDe
     return o;
 }
 
-// Steam build id of the installed game (appmanifest_<appid>.acf next to steamapps\common),
-// or "" if it cannot be read. Used to pick the offsets file published for that build.
-inline std::string GetInstalledGameBuildId(const std::string& gameBinDirUtf8) {
-    std::wstring bin = Utf8ToWide(gameBinDirUtf8);
+// The Steam manifest a Binaries\Win64 folder belongs to (its library's appmanifest_<appid>.acf),
+// or "" when the folder is not inside a Steam library.
+inline std::wstring SteamManifestFor(const std::wstring& bin) {
     std::wstring lower = bin;
     for (auto& ch : lower) ch = static_cast<wchar_t>(towlower(ch));
-    size_t pos = lower.find(L"\\steamapps\\");
-    if (pos == std::wstring::npos) return "";
-    std::string acf = ReadTextFile(bin.substr(0, pos) + L"\\steamapps\\appmanifest_4150720.acf");
-    size_t k = acf.find("\"buildid\"");
-    if (k == std::string::npos) return "";
-    size_t q1 = acf.find('"', k + 9);
-    size_t q2 = (q1 == std::string::npos) ? q1 : acf.find('"', q1 + 1);
-    if (q2 == std::string::npos) return "";
-    std::string id = acf.substr(q1 + 1, q2 - q1 - 1);
-    for (char ch : id) if (ch < '0' || ch > '9') return "";
+    size_t pos = lower.find(L"\\steamapps\\common\\");
+    if (pos == std::wstring::npos) return L"";
+    return bin.substr(0, pos) + L"\\steamapps\\appmanifest_" + STEAM_APP_ID + L".acf";
+}
+
+// Steam build id of the installed game, or "" if this folder is not the copy Steam manages
+// (a second folder next to it has the same manifest path but another "installdir").
+inline std::string GetInstalledGameBuildId(const std::string& gameBinDirUtf8) {
+    std::wstring bin = Utf8ToWide(gameBinDirUtf8);
+    std::wstring manifest = SteamManifestFor(bin);
+    if (manifest.empty()) return "";
+    std::string acf = ReadTextFile(manifest);
+    std::string id, dir;
+    if (acf.empty()) return "";
+    auto value = [&](const char* key) {
+        size_t k = acf.find(key);
+        if (k == std::string::npos) return std::string();
+        size_t q1 = acf.find('"', k + strlen(key));
+        size_t q2 = (q1 == std::string::npos) ? q1 : acf.find('"', q1 + 1);
+        return (q2 == std::string::npos) ? std::string() : acf.substr(q1 + 1, q2 - q1 - 1);
+    };
+    id = value("\"buildid\"");
+    dir = value("\"installdir\"");
+    if (id.empty() || id.find_first_not_of("0123456789") != std::string::npos) return "";
+    std::wstring root = manifest.substr(0, manifest.find_last_of(L'\\')) + L"\\common\\" + Utf8ToWide(dir) + L"\\";
+    if (bin.size() < root.size() || _wcsnicmp(bin.c_str(), root.c_str(), root.size()) != 0) return "";
     return id;
 }
 
@@ -747,8 +772,9 @@ inline bool PrepareLauncherPayload(HMODULE exe, const std::string& version, std:
 // --- Game detection (install folder + Steam build) ---
 struct GameDetection {
     std::string binDir;      // ...\Binaries\Win64, "" if not found
-    std::string build;       // Steam build id, "" if unknown
-    std::wstring source;     // how it was found
+    std::string build;       // game build id, "" if unknown
+    bool steam = false;      // the copy Steam manages
+    uint64_t stamp = 0;      // exe + manifest write times: unchanged = nothing to re-read
 };
 
 inline std::wstring ReadSteamPath() {
@@ -807,45 +833,6 @@ inline std::string FindGameInSteamLibraries() {
     return "";
 }
 
-inline GameDetection DetectGame(const std::string& configuredBinDir) {
-    GameDetection d;
-    // 1. A running game tells us exactly which install it is.
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap != INVALID_HANDLE_VALUE) {
-        PROCESSENTRY32W pe{};
-        pe.dwSize = sizeof(pe);
-        if (Process32FirstW(snap, &pe)) {
-            do {
-                if (_wcsicmp(pe.szExeFile, GAME_EXE) != 0) continue;
-                if (HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID)) {
-                    wchar_t path[MAX_PATH * 2] = {};
-                    DWORD len = static_cast<DWORD>(_countof(path));
-                    if (QueryFullProcessImageNameW(h, 0, path, &len)) {
-                        std::wstring p(path, len);
-                        d.binDir = WideToUtf8(p.substr(0, p.find_last_of(L'\\')));
-                        d.source = L"running game";
-                    }
-                    CloseHandle(h);
-                }
-                break;
-            } while (Process32NextW(snap, &pe));
-        }
-        CloseHandle(snap);
-    }
-    // 2. Every Steam library folder.
-    if (d.binDir.empty()) {
-        d.binDir = FindGameInSteamLibraries();
-        if (!d.binDir.empty()) d.source = L"Steam library";
-    }
-    // 3. The folder saved earlier.
-    if (d.binDir.empty() && GameExeIn(Utf8ToWide(configuredBinDir))) {
-        d.binDir = configuredBinDir;
-        d.source = L"saved location";
-    }
-    if (!d.binDir.empty()) d.build = GetInstalledGameBuildId(d.binDir);
-    return d;
-}
-
 // --- Offsets per game build: %APPDATA%\RefluxMenu\offsets\<build>.json ---
 inline std::wstring GetOffsetsCacheDir() {
     std::wstring dir = GetAppDataDir() + L"\\offsets";
@@ -898,6 +885,111 @@ inline std::vector<std::string> ListLocalOffsetBuilds() {
     return out;
 }
 
+// "<PE TimeDateStamp>-<SizeOfImage>" from the exe header, "" if it can't be read.
+inline std::string ReadExeId(const std::wstring& exe) {
+    std::ifstream f(exe, std::ios::binary);
+    char b[4096] = {};
+    f.read(b, sizeof(b));
+    if (f.gcount() != sizeof(b)) return "";
+    auto u32 = [&](size_t o) { uint32_t v = 0; memcpy(&v, b + o, 4); return v; };
+    uint32_t pe = u32(0x3C);
+    if (b[0] != 'M' || b[1] != 'Z' || pe > sizeof(b) - 0x60 || u32(pe) != 0x00004550) return "";
+    char out[32];
+    std::snprintf(out, sizeof(out), "%X-%X", u32(pe + 8), u32(pe + 0x50));
+    return out;
+}
+
+// Build of any copy of the game: Steam's manifest, else the exe compared with known builds.
+// A Steam copy never gets to the exe check.
+inline std::string DetectInstallBuild(const std::string& binDir) {
+    std::string build = GetInstalledGameBuildId(binDir);
+    if (!build.empty()) return build;
+    std::string id = ReadExeId(Utf8ToWide(binDir) + L"\\" + GAME_EXE);
+    if (id.empty()) return "";
+    for (const auto& b : ListLocalOffsetBuilds()) {
+        OffsetsConfig o;
+        if (LoadOffsetsForBuild(b, o) && o.exeId == id) return b;
+    }
+    return "";
+}
+
+inline uint64_t FileWriteTime(const std::wstring& path) {
+    WIN32_FILE_ATTRIBUTE_DATA d{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &d)) return 0;
+    return (static_cast<uint64_t>(d.ftLastWriteTime.dwHighDateTime) << 32) | d.ftLastWriteTime.dwLowDateTime;
+}
+
+// Two file attribute lookups. 0 = the game is not in this folder (any more).
+inline uint64_t InstallStamp(const std::string& binDir) {
+    std::wstring bin = Utf8ToWide(binDir);
+    uint64_t exe = bin.empty() ? 0 : FileWriteTime(bin + L"\\" + GAME_EXE);
+    if (!exe) return 0;
+    std::wstring manifest = SteamManifestFor(bin);
+    return manifest.empty() ? exe : exe * 31 + FileWriteTime(manifest);
+}
+
+// The remembered folder is used as it is while the game is still there; Steam's libraries are
+// only searched when it is not (first run with a custom library, or the game was moved).
+inline GameDetection DetectGame(const std::string& configuredBinDir) {
+    GameDetection d;
+    d.binDir = GameExeIn(Utf8ToWide(configuredBinDir)) ? configuredBinDir : FindGameInSteamLibraries();
+    if (d.binDir.empty()) return d;
+    d.stamp = InstallStamp(d.binDir);
+    d.steam = !GetInstalledGameBuildId(d.binDir).empty();
+    d.build = DetectInstallBuild(d.binDir);
+    return d;
+}
+
+// The Binaries\Win64 folder for a folder the user picked (game root, or anything down to Win64).
+inline std::string ResolvePickedFolder(std::wstring dir) {
+    while (!dir.empty() && dir.back() == L'\\') dir.pop_back();
+    const std::wstring name = L"\\PUKEY_GODDESS_SHOT_TRICK", bin = L"\\Binaries\\Win64";
+    for (const std::wstring& sub : { std::wstring(), std::wstring(L"\\Win64"), bin, name + bin, name + name + bin }) {
+        if (GameExeIn(dir + sub)) return WideToUtf8(dir + sub);
+    }
+    return "";
+}
+
+// --- Known installs: %APPDATA%\RefluxMenu\installs.txt, one "<auto-start 0|1>|<folder>" per line ---
+// Kept out of config.json because older cores rewrite that file and would drop fields they don't
+// know. The selected install is config.json's gameBinDir. Written by the launcher only.
+struct GameInstall {
+    std::string binDir;
+    bool autoStart = false; // Auto-Start was installed here and not uninstalled
+};
+
+inline bool SameDir(const std::string& a, const std::string& b) {
+    return _wcsicmp(Utf8ToWide(a).c_str(), Utf8ToWide(b).c_str()) == 0;
+}
+
+inline std::vector<GameInstall> LoadInstalls() {
+    std::vector<GameInstall> out;
+    std::istringstream in(ReadTextFile(GetAppDataDir() + L"\\installs.txt"));
+    for (std::string line; std::getline(in, line);) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.size() > 2 && line[1] == '|') out.push_back({ line.substr(2), line[0] == '1' });
+    }
+    return out;
+}
+
+// Adds the install if it is new; autoStart: 1 / 0 sets the mark, -1 leaves it.
+inline void RememberInstall(const std::string& binDir, int autoStart = -1) {
+    if (binDir.empty()) return;
+    ConfigLock lk;
+    std::vector<GameInstall> all = LoadInstalls();
+    auto it = std::find_if(all.begin(), all.end(), [&](const GameInstall& i) { return SameDir(i.binDir, binDir); });
+    bool changed = (it == all.end());
+    if (changed) it = all.insert(all.end(), { binDir, false });
+    if (autoStart >= 0 && it->autoStart != (autoStart == 1)) {
+        it->autoStart = (autoStart == 1);
+        changed = true;
+    }
+    if (!changed) return;
+    std::string txt;
+    for (const auto& i : all) txt += std::string(i.autoStart ? "1|" : "0|") + i.binDir + "\n";
+    WriteTextFile(GetAppDataDir() + L"\\installs.txt", txt);
+}
+
 // Makes the offsets for `build` the active official offsets. False if none are known locally.
 inline bool ApplyOffsetsForBuild(const std::string& build) {
     OffsetsConfig o;
@@ -907,7 +999,7 @@ inline bool ApplyOffsetsForBuild(const std::string& build) {
 
 // The build the offsets should match: the user's pick, else the detected one.
 inline std::string EffectiveGameBuild(const AppConfig& cfg) {
-    return !cfg.gameBuildOverride.empty() ? cfg.gameBuildOverride : GetInstalledGameBuildId(cfg.gameBinDir);
+    return !cfg.gameBuildOverride.empty() ? cfg.gameBuildOverride : DetectInstallBuild(cfg.gameBinDir);
 }
 
 // --- Process Helper ---
@@ -934,19 +1026,49 @@ inline std::wstring GetGameDllPath(const AppConfig& cfg) {
     return Utf8ToWide(cfg.gameBinDir) + L"\\version.dll";
 }
 
-inline bool IsInstalledInGame(const AppConfig& cfg) {
-    return FileExistsW(GetGameDllPath(cfg)) && FileExistsW(GetActiveCoreDllPath());
+// True for our own version.dll (it names the core's entry point). Other mods use the same file
+// name, and theirs must never be overwritten or deleted. Reads the file only when it changed.
+inline bool IsRefluxStub(const std::wstring& path) {
+    thread_local std::wstring lastPath;
+    thread_local uint64_t lastTime = 0;
+    thread_local bool lastOurs = false;
+    uint64_t t = FileWriteTime(path);
+    if (!t) return false;
+    if (t != lastTime || path != lastPath) {
+        lastOurs = ReadTextFile(path).find("RefluxCoreRun") != std::string::npos;
+        lastPath = path;
+        lastTime = t;
+    }
+    return lastOurs;
 }
 
-// Marker written when the user installs and removed when they uninstall. If it exists but the
-// installed files are gone, something else (almost always antivirus) deleted them.
-inline std::wstring GetInstallMarkerPath() { return GetAppDataDir() + L"\\installed.marker"; }
-inline void SetInstallMarker(bool on) {
-    if (on) WriteTextFile(GetInstallMarkerPath(), "installed by the RefluxMenu launcher\n");
-    else DeleteFileW(GetInstallMarkerPath().c_str());
+inline bool IsInstalledInDir(const std::string& binDir) {
+    return IsRefluxStub(Utf8ToWide(binDir) + L"\\version.dll") && FileExistsW(GetActiveCoreDllPath());
 }
-inline bool InstallFilesWereRemoved(const AppConfig& cfg) {
-    return FileExistsW(GetInstallMarkerPath()) && !IsInstalledInGame(cfg);
+inline bool IsInstalledInGame(const AppConfig& cfg) { return IsInstalledInDir(cfg.gameBinDir); }
+
+// Up to v1.1.3 one marker file stood for the only install there was: hand it to that install.
+inline void MigrateInstallMarker(const std::string& binDir) {
+    std::wstring marker = GetAppDataDir() + L"\\installed.marker";
+    if (!FileExistsW(marker)) return;
+    RememberInstall(binDir, 1);
+    DeleteFileW(marker.c_str());
+}
+
+// Auto-Start was installed here but its files are gone: something else (almost always
+// antivirus) deleted them.
+inline bool InstallFilesWereRemoved(const std::string& binDir) {
+    if (IsInstalledInDir(binDir)) return false;
+    for (const auto& i : LoadInstalls()) if (i.autoStart && SameDir(i.binDir, binDir)) return true;
+    return false;
+}
+
+// Another copy of the game that has Auto-Start ("" if none). All copies share one core.
+inline std::string OtherAutoStartDir(const std::string& binDir) {
+    for (const auto& i : LoadInstalls()) {
+        if (i.autoStart && !SameDir(i.binDir, binDir) && IsInstalledInDir(i.binDir)) return i.binDir;
+    }
+    return "";
 }
 
 // A health record vouches for the pending version if the core that wrote it either carries
@@ -992,7 +1114,8 @@ inline std::string ArchiveActiveCore(const AppConfig& cfg) {
 
 inline bool SafeInstallOrUpdate(AppConfig& cfg, const std::wstring& sourceStubDllPath,
                                 const std::wstring& sourceCoreDllPath,
-                                const std::string& newVersion, std::wstring& outMsg) {
+                                const std::string& newVersion, std::wstring& outMsg,
+                                const std::string& targetDir = "") { // "" = the selected install
     ConfigLock lk;
     RefreshVersionState(cfg);
 
@@ -1004,7 +1127,7 @@ inline bool SafeInstallOrUpdate(AppConfig& cfg, const std::wstring& sourceStubDl
         outMsg = L"RefluxCore.dll could not be prepared: download RefluxMenu.exe again.";
         return false;
     }
-    std::wstring gameBin = Utf8ToWide(cfg.gameBinDir);
+    std::wstring gameBin = Utf8ToWide(targetDir.empty() ? cfg.gameBinDir : targetDir);
     if (!DirExistsW(gameBin)) {
         outMsg = L"Game Binaries\\Win64 folder not found.";
         return false;
@@ -1032,6 +1155,11 @@ inline bool SafeInstallOrUpdate(AppConfig& cfg, const std::wstring& sourceStubDl
     }
 
     std::wstring dstStub = gameBin + L"\\version.dll";
+    const bool hadStub = FileExistsW(dstStub);
+    if (hadStub && !IsRefluxStub(dstStub)) {
+        outMsg = L"Another mod already uses version.dll here";
+        return false;
+    }
     std::wstring activeCore = GetActiveCoreDllPath();
     bool gameRunning = IsGameProcessRunning();
 
@@ -1126,8 +1254,8 @@ inline bool SafeInstallOrUpdate(AppConfig& cfg, const std::wstring& sourceStubDl
         cfg.activeVersion = newVersion;
         cfg.pendingVersion.clear();
         SaveVersionState(cfg);
-        outMsg = sameVersion ? (L"Refreshed v" + Utf8ToWide(newVersion) + L" files.")
-                             : (L"Installed v" + Utf8ToWide(newVersion) + L".");
+        outMsg = (sameVersion && hadStub) ? (L"Refreshed v" + Utf8ToWide(newVersion) + L" files.")
+                                            : (L"Installed v" + Utf8ToWide(newVersion) + L".");
         return true;
     }
 
@@ -1197,17 +1325,22 @@ inline bool UninstallFromGame(AppConfig& cfg, std::wstring& outMsg) {
     RefreshVersionState(cfg);
 
     std::wstring dstDll = GetGameDllPath(cfg);
+    if (FileExistsW(dstDll) && !IsRefluxStub(dstDll)) {
+        outMsg = L"version.dll here is another mod's: kept";
+        return false;
+    }
     if (FileExistsW(dstDll) && !DeleteFileW(dstDll.c_str())) {
         outMsg = L"Could not remove version.dll (close the game first).";
         return false;
     }
+    outMsg = L"Uninstalled cleanly. Game files untouched.";
+    if (!OtherAutoStartDir(cfg.gameBinDir).empty()) return true; // the core and its updates are still in use
     // A staged update would otherwise be applied if the stub is ever reinstalled.
     DeleteFileW(GetStagedCoreDllPath().c_str());
     DeleteFileW(GetStagedOffsetsPath().c_str());
     cfg.pendingVersion.clear();
     cfg.pendingAttempted = false;
     SaveVersionState(cfg);
-    outMsg = L"Uninstalled cleanly. Game files untouched.";
     return true;
 }
 

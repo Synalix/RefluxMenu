@@ -102,14 +102,21 @@ extern "C" __declspec(dllexport) void CALLBACK RefluxRestoreHelperW(HWND, HINSTA
         bool started = false;
         if (gameExe.empty()) {
             // The game often exits before this helper process has even started, so the path
-            // could not be read from the live process: use the configured game folder.
+            // could not be read from the live process: use the one the menu passed on.
+            wchar_t passed[MAX_PATH * 2] = {};
+            DWORD n = GetEnvironmentVariableW(L"REFLUX_GAME_EXE", passed, static_cast<DWORD>(_countof(passed)));
+            if (n > 0 && n < _countof(passed) && bb::FileExistsW(passed)) gameExe = passed;
+        }
+        if (gameExe.empty()) {
             std::wstring guess = bb::Utf8ToWide(bb::LoadAppConfig().gameBinDir) + L"\\" + bb::GAME_EXE;
             if (GetFileAttributesW(guess.c_str()) != INVALID_FILE_ATTRIBUTES) gameExe = guess;
         }
         if (!gameExe.empty()) {
             std::wstring dir = gameExe.substr(0, gameExe.find_last_of(L"\\/"));
-            SetEnvironmentVariableW(L"SteamAppId", bb::STEAM_APP_ID);
-            SetEnvironmentVariableW(L"SteamGameId", bb::STEAM_APP_ID);
+            // Only for Steam's own copy: any other one starts exactly as if the user opened it.
+            const bool steamCopy = !bb::GetInstalledGameBuildId(bb::WideToUtf8(dir)).empty();
+            SetEnvironmentVariableW(L"SteamAppId", steamCopy ? bb::STEAM_APP_ID : nullptr);
+            SetEnvironmentVariableW(L"SteamGameId", steamCopy ? bb::STEAM_APP_ID : nullptr);
             std::wstring cmd = L"\"" + gameExe + L"\"";
             STARTUPINFOW si{};
             si.cb = sizeof(si);

@@ -6,6 +6,7 @@
 #include <d2d1.h>
 #include <dwrite.h>
 #include <shellapi.h>
+#include <shobjidl.h>
 #include <windowsx.h>
 
 #include <algorithm>
@@ -25,12 +26,13 @@ namespace bb {
 namespace {
 
 constexpr int LAUNCHER_W  = 380;
-constexpr int LAUNCHER_H  = 362;
+constexpr int LAUNCHER_H  = 374;
 constexpr int PILL_W      = 124;
 constexpr int PILL_H      = 28;
 constexpr int PANEL_W     = 396;
 constexpr int PANEL_H     = 456;
 constexpr UINT_PTR TIMER_ID = 2001;
+constexpr UINT WM_BROWSE_GAME = WM_APP + 41;
 constexpr ULONGLONG TOOLTIP_DELAY_MS = 750;
 
 enum class ViewState {
@@ -97,7 +99,11 @@ struct State {
     bool healthPointerWritten = false;
     bool wasAttachedToGame = false;
     bool cachedInstalled = false;
-    GameDetection game;              // launcher: where the game is and which Steam build
+    bool cachedRemoved = false;      // Auto-Start was installed in the selected copy, files are gone
+    GameDetection game;              // the selected copy of the game (in-game: our own)
+    std::vector<GameInstall> installs; // launcher: known copies that exist right now
+    DWORD seenGamePid = 0;           // launcher: last running game that was looked at
+    bool overrideApplies = true;     // in-game: the picked game version is meant for this copy
     ULONGLONG lastDetectMs = 0;
     bool launcherUpdateStarted = false;
     bool installAfterLauncherUpdate = false; // Install was clicked while a newer release was out
@@ -528,21 +534,39 @@ std::wstring LauncherExePath() {
     return buf;
 }
 
-// Finds the game (running process, Steam libraries, saved folder) and remembers its folder.
+void UpdateInstalledState() {
+    g.cachedInstalled = IsInstalledInGame(g.cfg);
+    g.cachedRemoved = !g.cachedInstalled && InstallFilesWereRemoved(g.cfg.gameBinDir);
+}
+
+void RefreshInstallList() {
+    g.installs = LoadInstalls();
+    g.installs.erase(std::remove_if(g.installs.begin(), g.installs.end(), [](const GameInstall& i) {
+        return !GameExeIn(Utf8ToWide(i.binDir));
+    }), g.installs.end());
+}
+
+// Makes sure g.game describes the selected copy. When nothing changed on disk (the normal case)
+// this is two file attribute lookups. Steam's libraries are only searched if the game is gone.
 void RefreshGameDetection() {
-    g.game = DetectGame(g.cfg.gameBinDir);
     g.lastDetectMs = GetTickCount64();
-    if (!g.game.binDir.empty() && _stricmp(g.game.binDir.c_str(), g.cfg.gameBinDir.c_str()) != 0) {
+    if (!g.game.binDir.empty() && SameDir(g.game.binDir, g.cfg.gameBinDir) &&
+        g.game.stamp == InstallStamp(g.game.binDir)) return;
+    g.game = DetectGame(g.cfg.gameBinDir);
+    if (g.game.binDir.empty()) return;
+    if (!SameDir(g.game.binDir, g.cfg.gameBinDir)) {
         g.cfg.gameBinDir = g.game.binDir;
         std::string dir = g.game.binDir;
         MutateConfig([&](AppConfig& c) { c.gameBinDir = dir; });
-        g.cachedInstalled = IsInstalledInGame(g.cfg);
     }
+    RememberInstall(g.game.binDir);
+    RefreshInstallList();
+    UpdateInstalledState();
 }
 
 // The build the offsets are for: the user's pick, else the detected build.
 std::string CurrentGameBuild() {
-    return !g.cfg.gameBuildOverride.empty() ? g.cfg.gameBuildOverride : g.game.build;
+    return (g.overrideApplies && !g.cfg.gameBuildOverride.empty()) ? g.cfg.gameBuildOverride : g.game.build;
 }
 
 // Builds offered in the game version picker (after "Auto"), newest first.
@@ -576,6 +600,102 @@ void SelectGameBuild(const std::string& build) {
                           : L": downloading offsets..."));
 }
 
+// "Steam (C:)" for Steam's copy, the (shortened) folder for any other.
+std::wstring InstallLabel(const GameDetection& d) {
+    std::wstring dir = Utf8ToWide(d.binDir);
+    if (!dir.empty()) dir[0] = static_cast<wchar_t>(towupper(dir[0]));
+    if (d.steam) return L"Steam (" + dir.substr(0, 2) + L")";
+    const std::wstring tail = L"\\PUKEY_GODDESS_SHOT_TRICK\\Binaries\\Win64";
+    if (dir.size() > tail.size() &&
+        _wcsicmp(dir.c_str() + dir.size() - tail.size(), tail.c_str()) == 0) dir.resize(dir.size() - tail.size());
+    return dir.size() <= 32 ? dir : dir.substr(0, 3) + L"..." + dir.substr(dir.size() - 26);
+}
+
+// Switches the launcher (Auto-Start, game version, offsets) to another copy of the game.
+// By value: callers pass an entry of g.installs, which is rebuilt in here.
+void SelectInstall(std::string binDir) {
+    if (!SameDir(binDir, g.cfg.gameBinDir) || g.game.binDir.empty()) {
+        g.cfg.gameBinDir = binDir;
+        MutateConfig([&](AppConfig& c) { c.gameBinDir = binDir; });
+        g.game = GameDetection{};
+        RefreshGameDetection();
+        SelectGameBuild(""); // a version picked by hand was for the other copy
+    }
+    RememberInstall(binDir);
+    RefreshInstallList();
+    UpdateInstalledState();
+    Toast(L"Selected " + InstallLabel(g.game));
+}
+
+void CycleInstall(int dir) {
+    RefreshInstallList();
+    int n = static_cast<int>(g.installs.size());
+    if (n == 0) return;
+    int idx = -1;
+    for (int i = 0; i < n; ++i) if (SameDir(g.installs[i].binDir, g.cfg.gameBinDir)) idx = i;
+    if (n == 1 && idx == 0) {
+        Toast(L"Only one install found: use Browse, or start the other one");
+        return;
+    }
+    SelectInstall(g.installs[idx < 0 ? 0 : (idx + dir + n) % n].binDir);
+}
+
+// A game that was just started is the copy the user means: select it, and remember it if it is
+// new. Looks only at Unreal game windows (no process list), and at each process once.
+void FollowRunningGame() {
+    DWORD pid = 0;
+    std::wstring exe;
+    for (HWND w = nullptr; (w = FindWindowExW(nullptr, w, L"UnrealWindow", nullptr)) != nullptr;) {
+        DWORD p = 0;
+        GetWindowThreadProcessId(w, &p);
+        if (!p) continue;
+        if (p == g.seenGamePid) return;
+        HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, p);
+        if (!h) continue;
+        wchar_t path[MAX_PATH * 2] = {};
+        DWORD len = static_cast<DWORD>(_countof(path));
+        if (QueryFullProcessImageNameW(h, 0, path, &len)) exe.assign(path, len);
+        CloseHandle(h);
+        size_t cut = exe.find_last_of(L'\\');
+        if (cut != std::wstring::npos && _wcsicmp(exe.c_str() + cut + 1, GAME_EXE) == 0) {
+            pid = p;
+            exe.resize(cut);
+            break;
+        }
+    }
+    if (!pid) return;
+    g.seenGamePid = pid;
+    std::string dir = WideToUtf8(exe);
+    if (!SameDir(dir, g.cfg.gameBinDir) || g.game.binDir.empty()) SelectInstall(dir);
+}
+
+void BrowseForGame() {
+    IFileOpenDialog* dlg = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) {
+        Toast(L"Could not open the folder picker");
+        return;
+    }
+    DWORD opts = 0;
+    dlg->GetOptions(&opts);
+    dlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR);
+    dlg->SetTitle(L"Pick the game's folder");
+    std::wstring picked;
+    if (SUCCEEDED(dlg->Show(g.hwnd))) {
+        IShellItem* item = nullptr;
+        PWSTR path = nullptr;
+        if (SUCCEEDED(dlg->GetResult(&item))) {
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) picked = path;
+            CoTaskMemFree(path);
+            item->Release();
+        }
+    }
+    dlg->Release();
+    if (picked.empty()) return;
+    std::string bin = ResolvePickedFolder(picked);
+    if (bin.empty()) Toast(L"The game isn't in that folder");
+    else SelectInstall(bin);
+}
+
 void StartLauncherSelfUpdate() {
     g.launcherUpdateStarted = true;
     g.updater.StartLauncherUpdateAsync(LauncherExePath());
@@ -586,19 +706,23 @@ void StartLauncherSelfUpdate() {
 // update), then deletes them. Never uses the DLLs built into this exe: those are older.
 // Returns false (and toasts) only when an install was due and failed.
 bool InstallDownloadedDlls(const UpdateInfo& up) {
-    bool due = g.installAfterLauncherUpdate || IsInstalledInGame(g.cfg);
+    // The core is shared by every copy of the game, so an update is also due when only a copy
+    // that isn't selected has Auto-Start (its folder is then the target, not the selected one).
+    std::string target = (g.installAfterLauncherUpdate || IsInstalledInGame(g.cfg))
+                       ? std::string() : OtherAutoStartDir(g.cfg.gameBinDir);
+    bool due = g.installAfterLauncherUpdate || IsInstalledInGame(g.cfg) || !target.empty();
     g.installAfterLauncherUpdate = false;
     bool ok = true;
     if (due) {
         RefreshGameDetection();
         std::wstring msg;
-        if (g.game.binDir.empty()) {
+        if (target.empty() && g.game.binDir.empty()) {
             msg = L"Game not found: the new launcher will offer Install once it is";
             ok = false;
         } else {
-            ok = SafeInstallOrUpdate(g.cfg, up.launcherStub, up.launcherCore, up.latestVersion, msg);
-            g.cachedInstalled = IsInstalledInGame(g.cfg);
-            if (g.cachedInstalled) SetInstallMarker(true);
+            ok = SafeInstallOrUpdate(g.cfg, up.launcherStub, up.launcherCore, up.latestVersion, msg, target);
+            if (IsInstalledInGame(g.cfg)) RememberInstall(g.cfg.gameBinDir, 1);
+            UpdateInstalledState();
         }
         if (!ok) Toast(msg);
     }
@@ -944,7 +1068,7 @@ void RenderLauncher() {
            []() { PostMessageW(g.hwnd, WM_CLOSE, 0, 0); });
 
     bool installed = g.cachedInstalled;
-    bool removed = !installed && FileExistsW(GetInstallMarkerPath());
+    bool removed = g.cachedRemoved;
     bool hasPending = !g.cfg.pendingVersion.empty();
     bool hasPrev = !g.cfg.previousVersion.empty();
 
@@ -971,6 +1095,7 @@ void RenderLauncher() {
                RefreshBackupList();
                g.mem.TryAttachExternal(g.offsets);
                ApplyWindowGeometry(false);
+               FollowRunningGame();
                Toast(g.mem.IsAttached() ? L"Attached to game" : L"Waiting for game launch...");
            }, g.fBody, true, L"Attaches externally; zero game file edits");
 
@@ -1016,7 +1141,7 @@ void RenderLauncher() {
                }
                RefreshGameDetection();
                if (g.game.binDir.empty()) {
-                   Toast(L"Game not found: install it with Steam or start it once");
+                   Toast(L"Game not found: start the game, or click Browse");
                    return;
                }
                // No newer release is out: the DLLs built into this exe are this launcher's version
@@ -1027,8 +1152,8 @@ void RenderLauncher() {
                    return;
                }
                SafeInstallOrUpdate(g.cfg, stubSrc, coreSrc, APP_VERSION_A, msg);
-               g.cachedInstalled = IsInstalledInGame(g.cfg);
-               if (g.cachedInstalled) SetInstallMarker(true);
+               if (IsInstalledInGame(g.cfg)) RememberInstall(g.cfg.gameBinDir, 1);
+               UpdateInstalledState();
                Toast(msg);
            }, g.fBody, canInstall,
            ghNewer ? L"A newer RefluxMenu is on GitHub: downloads it, installs it into the game and updates the launcher"
@@ -1049,30 +1174,43 @@ void RenderLauncher() {
            L"Uninstall", 0x262938, 0x991B1B, 0xFCA5A5,
            []() {
                std::wstring msg;
-               if (UninstallFromGame(g.cfg, msg)) SetInstallMarker(false);
-               g.cachedInstalled = IsInstalledInGame(g.cfg);
+               if (UninstallFromGame(g.cfg, msg)) RememberInstall(g.cfg.gameBinDir, 0);
+               UpdateInstalledState();
                Toast(msg);
-           }, g.fSmall, installed, L"Removes version.dll from game folder");
+           }, g.fSmall, installed, L"Removes version.dll from the selected game folder");
+
+    // Which copy of the game: Steam's by default, plus any that was started or picked with Browse.
+    bool found = !g.game.binDir.empty();
+    bool several = g.installs.size() > 1;
+    FillRR(D2D1::RectF(14, 236, LAUNCHER_W - 14, 264), 8.0f, 0x181B25);
+    StrokeRR(D2D1::RectF(14, 236, LAUNCHER_W - 14, 264), 8.0f, 0x2B2F40);
+    Text(found ? L"Game: " + InstallLabel(g.game) : std::wstring(L"Start the game or click Browse"),
+         D2D1::RectF(24, 236, LAUNCHER_W - 146, 264), g.fSmall, found ? 0x34D399 : 0xF59E0B);
+    AddTip(D2D1::RectF(24, 236, LAUNCHER_W - 146, 264),
+           found ? Utf8ToWide(g.game.binDir) : std::wstring(L"Keep this window open and start the game: it is found by itself"));
+    Button(D2D1::RectF(LAUNCHER_W - 142, 239, LAUNCHER_W - 116, 261), L"<", 0x252938, 0x3A3F54, 0xE2E8F0,
+           []() { CycleInstall(-1); }, nullptr, several, L"Previous install");
+    Button(D2D1::RectF(LAUNCHER_W - 112, 239, LAUNCHER_W - 86, 261), L">", 0x252938, 0x3A3F54, 0xE2E8F0,
+           []() { CycleInstall(1); }, nullptr, several, L"Next install");
+    Button(D2D1::RectF(LAUNCHER_W - 82, 239, LAUNCHER_W - 18, 261), L"Browse", 0x252938, 0x3A3F54, 0xE2E8F0,
+           []() { PostMessageW(g.hwnd, WM_BROWSE_GAME, 0, 0); }, g.fSmall, true,
+           L"Pick the game's folder. Starting the game while this window is open adds it too");
 
     // Game version: auto-detected (shown as such) or picked by hand from the builds offsets exist for.
-    FillRR(D2D1::RectF(14, 236, LAUNCHER_W - 14, 284), 8.0f, 0x181B25);
-    StrokeRR(D2D1::RectF(14, 236, LAUNCHER_W - 14, 284), 8.0f, 0x2B2F40);
-    bool found = !g.game.binDir.empty();
+    FillRR(D2D1::RectF(14, 268, LAUNCHER_W - 14, 296), 8.0f, 0x181B25);
+    StrokeRR(D2D1::RectF(14, 268, LAUNCHER_W - 14, 296), 8.0f, 0x2B2F40);
     bool autoMode = g.cfg.gameBuildOverride.empty();
     std::string eff = CurrentGameBuild();
-    std::wstring line1 = found ? (L"Game detected (" + g.game.source + L")")
-                               : L"Game not detected: install it with Steam or start it";
-    Text(line1, D2D1::RectF(24, 238, LAUNCHER_W - 96, 256), g.fSmall, found ? 0x34D399 : 0xF59E0B);
     std::wstring line2 = autoMode
-        ? (g.game.build.empty() ? L"Auto: build unknown" : (L"Auto: build " + Utf8ToWide(g.game.build)))
+        ? (g.game.build.empty() ? L"Auto: version not recognized" : (L"Auto: build " + Utf8ToWide(g.game.build)))
         : (L"Build " + Utf8ToWide(g.cfg.gameBuildOverride) + L" (manual)");
     bool mismatch = !autoMode && !g.game.build.empty() && g.game.build != g.cfg.gameBuildOverride;
-    Text(line2, D2D1::RectF(24, 256, LAUNCHER_W - 96, 280), g.fBody, mismatch ? 0xFBBF24 : 0xE2E8F0);
+    Text(line2, D2D1::RectF(24, 268, LAUNCHER_W - 92, 296), g.fBody, (mismatch || eff.empty()) ? 0xFBBF24 : 0xE2E8F0);
     OffsetsConfig effOffsets;
     bool offsetsKnown = !eff.empty() && LoadOffsetsForBuild(eff, effOffsets);
-    AddTip(D2D1::RectF(24, 238, LAUNCHER_W - 96, 280),
+    AddTip(D2D1::RectF(24, 268, LAUNCHER_W - 92, 296),
            (mismatch ? (L"The installed game is build " + Utf8ToWide(g.game.build) + L". ") : std::wstring()) +
-           (eff.empty() ? L"Pick a build with < >"
+           (eff.empty() ? L"Unknown game version: values may be wrong. Pick a build with < >, or use Scan UE5 in the Config tab"
             : offsetsKnown ? (L"Offsets v" + std::to_wstring(effOffsets.offsetsVersion) + L" ready for build " + Utf8ToWide(eff))
                            : (L"No offsets saved for build " + Utf8ToWide(eff) + L" yet (downloaded when published)")));
     auto cycle = [](int dir) {
@@ -1085,24 +1223,24 @@ void RenderLauncher() {
         idx = (idx + dir + static_cast<int>(opts.size())) % static_cast<int>(opts.size());
         SelectGameBuild(opts[idx]);
     };
-    Button(D2D1::RectF(LAUNCHER_W - 86, 248, LAUNCHER_W - 58, 272), L"<", 0x252938, 0x3A3F54, 0xE2E8F0,
+    Button(D2D1::RectF(LAUNCHER_W - 78, 271, LAUNCHER_W - 50, 293), L"<", 0x252938, 0x3A3F54, 0xE2E8F0,
            [cycle]() { cycle(-1); }, nullptr, true, L"Previous game version (Auto = detect)");
-    Button(D2D1::RectF(LAUNCHER_W - 52, 248, LAUNCHER_W - 24, 272), L">", 0x252938, 0x3A3F54, 0xE2E8F0,
+    Button(D2D1::RectF(LAUNCHER_W - 46, 271, LAUNCHER_W - 18, 293), L">", 0x252938, 0x3A3F54, 0xE2E8F0,
            [cycle]() { cycle(1); }, nullptr, true, L"Next game version (Auto = detect)");
 
     bool promptUpdate = !g.cfg.autoUpdate && up.status == UpdateStatus::UpdateAvailable &&
                         VersionIsNewer(up.latestVersion, APP_VERSION_A) && GitHubUpdater::HasLauncherAssets(up);
     if (promptUpdate) {
-        FillRR(D2D1::RectF(12, 292, LAUNCHER_W - 12, 322), 6.0f, 0x1E293B);
-        StrokeRR(D2D1::RectF(12, 292, LAUNCHER_W - 12, 322), 6.0f, 0x38BDF8, 1.0f);
-        Text(L"v" + Utf8ToWide(up.latestVersion) + L" is available", D2D1::RectF(20, 292, LAUNCHER_W - 110, 322), g.fSmall, 0xE0F2FE);
-        Button(D2D1::RectF(LAUNCHER_W - 100, 296, LAUNCHER_W - 18, 318), L"Update", 0x0369A1, 0x0284C7, 0xFFFFFF,
+        FillRR(D2D1::RectF(12, 304, LAUNCHER_W - 12, 334), 6.0f, 0x1E293B);
+        StrokeRR(D2D1::RectF(12, 304, LAUNCHER_W - 12, 334), 6.0f, 0x38BDF8, 1.0f);
+        Text(L"v" + Utf8ToWide(up.latestVersion) + L" is available", D2D1::RectF(20, 304, LAUNCHER_W - 110, 334), g.fSmall, 0xE0F2FE);
+        Button(D2D1::RectF(LAUNCHER_W - 100, 308, LAUNCHER_W - 18, 330), L"Update", 0x0369A1, 0x0284C7, 0xFFFFFF,
                []() {
                    StartLauncherSelfUpdate();
                    Toast(L"Updating the launcher...");
                }, g.fSmall, true, L"Downloads the new version, checks it, and restarts the launcher");
     } else {
-        ToggleRow(292, L"Keep Old Versions for Rollback", g.cfg.keepOldVersions,
+        ToggleRow(304, L"Keep Old Versions for Rollback", g.cfg.keepOldVersions,
                   []() { SaveUiPrefs(g.cfg); }, L"Archives old DLL before updating");
     }
 
@@ -1554,6 +1692,18 @@ bool StartRestoreHelper(const std::wstring& tag, bool relaunch, std::wstring& ou
     std::wstring cmd = L"\"" + std::wstring(sysDir) + L"\\rundll32.exe\" \"" + helperDll +
                        L"\",RefluxRestoreHelper " + std::to_wstring(pid) + L" " +
                        (relaunch ? L"1 " : L"0 ") + tag;
+
+    // The game can exit before the helper gets to look at it, so tell it which copy to start again.
+    std::wstring gameExe;
+    if (g.mode == RunMode::InGameAutoStart) {
+        gameExe = LauncherExePath();
+    } else if (HANDLE game = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
+        wchar_t path[MAX_PATH * 2] = {};
+        DWORD len = static_cast<DWORD>(_countof(path));
+        if (QueryFullProcessImageNameW(game, 0, path, &len)) gameExe.assign(path, len);
+        CloseHandle(game);
+    }
+    SetEnvironmentVariableW(L"REFLUX_GAME_EXE", gameExe.empty() ? nullptr : gameExe.c_str());
 
     STARTUPINFOW si{};
     si.cb = sizeof(si);
@@ -2166,6 +2316,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
 
+        case WM_BROWSE_GAME:
+            BrowseForGame();
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+
         case WM_LBUTTONUP: {
             if (g.dragging) {
                 ReleaseCapture();
@@ -2215,10 +2370,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     }
                     if (g.view == ViewState::Launcher && (nowTick - g.lastInstallCheckMs >= 1000)) {
                         g.lastInstallCheckMs = nowTick;
-                        g.cachedInstalled = IsInstalledInGame(g.cfg);
+                        bool now = IsInstalledInGame(g.cfg);
+                        if (now != g.cachedInstalled) UpdateInstalledState();
                     }
                     if (g.view == ViewState::Launcher && nowTick - g.lastDetectMs >= 5000) {
                         std::string oldBuild = g.game.build;
+                        FollowRunningGame();
                         RefreshGameDetection();
                         // The game was patched (or found for the first time): follow it in Auto mode.
                         if (g.cfg.gameBuildOverride.empty() && g.game.build != oldBuild && !g.game.build.empty()) {
@@ -2263,6 +2420,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     g.gameHwnd = nullptr;
                     g.discoverPromptDismissed = false;
                     if (g.edit.active) EndInlineEdit(false);
+                    // Attached to another copy than the selected one: use that copy's offsets.
+                    if (g.mode == RunMode::LauncherExternal) FollowRunningGame();
                 }
                 // A run ended or another save was loaded: the undo point no longer fits it.
                 if (g.runSnapshot.valid && !g.mem.SnapshotMatchesLive(g.runSnapshot)) {
@@ -2386,18 +2545,21 @@ int RunOverlayApp(HINSTANCE hInst, RunMode mode) {
     // Where the game is and which Steam build it is.
     if (mode == RunMode::LauncherExternal) {
         GitHubUpdater::CleanupLauncherUpdateLeftovers(LauncherExePath());
+        MigrateInstallMarker(g.cfg.gameBinDir);
         RefreshGameDetection();
+        RefreshInstallList();
+        if (!g.game.binDir.empty() && !g.game.steam) {
+            // Another copy is selected: keep Steam's in the list, so < > can always go back to it.
+            RememberInstall(FindGameInSteamLibraries());
+            RefreshInstallList();
+        }
     } else {
         // Inside the game the folder is simply our own process's folder.
         std::wstring exe = LauncherExePath();
         g.game.binDir = WideToUtf8(exe.substr(0, exe.find_last_of(L'\\')));
-        g.game.build = GetInstalledGameBuildId(g.game.binDir);
-        g.game.source = L"running game";
-        if (_stricmp(g.game.binDir.c_str(), g.cfg.gameBinDir.c_str()) != 0) {
-            g.cfg.gameBinDir = g.game.binDir;
-            std::string dir = g.game.binDir;
-            MutateConfig([&](AppConfig& c) { c.gameBinDir = dir; });
-        }
+        g.game.build = DetectInstallBuild(g.game.binDir);
+        // The launcher owns the selected folder: starting another copy doesn't change it.
+        g.overrideApplies = SameDir(g.game.binDir, g.cfg.gameBinDir);
     }
     // Keep a per-build copy of the current offsets, and switch to the saved offsets of the
     // selected/detected build when the active file is for another build (game patched while offline).
@@ -2418,9 +2580,9 @@ int RunOverlayApp(HINSTANCE hInst, RunMode mode) {
     if (mode == RunMode::InGameAutoStart) {
         RefreshBackupList();
     } else {
-        g.cachedInstalled = IsInstalledInGame(g.cfg);
-        if (g.cachedInstalled) SetInstallMarker(true); // installs made before the marker existed
-        else if (InstallFilesWereRemoved(g.cfg)) Toast(L"Auto-Start files were removed (antivirus?): click Repair");
+        if (IsInstalledInGame(g.cfg)) RememberInstall(g.cfg.gameBinDir, 1); // installs made before this was tracked
+        UpdateInstalledState();
+        if (g.cachedRemoved) Toast(L"Auto-Start files were removed (antivirus?): click Repair");
         g.lastInstallCheckMs = GetTickCount64();
     }
     CheckAndPromotePendingUpdate(g.cfg);

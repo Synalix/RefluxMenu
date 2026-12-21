@@ -3,6 +3,19 @@
 Offsets updates for new game patches are not listed here. They're published in the
 [`offsets/`](offsets) folder and the menu downloads them on its own.
 
+## v1.1.4
+
+- **Use any copy of the game.** The launcher has a new **Game** row: switch between installs with **< >**,
+  or click **Browse** to pick a folder on any drive. Steam's copy is still the default.
+- **New copies are found when you start them.** Keep the launcher open, start the game, and that copy is
+  added and selected.
+- **Auto-Start is separate for each copy**, so switching no longer mixes up what is installed where.
+- **Restart opens the same copy** you were playing.
+- **Other mods are left alone.** If another mod already uses `version.dll` in the game folder, the menu
+  doesn't overwrite or delete it.
+- **Less work in the background.** The launcher no longer searches Steam's folders and every running
+  program every few seconds.
+
 ## v1.1.3
 
 - **Updating no longer leaves a `.old` file next to RefluxMenu.exe.** The previous version is kept as a

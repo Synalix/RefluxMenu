@@ -48,7 +48,8 @@ something risky, and jump back to it in a couple of seconds.
 -->
 
 > [!NOTE]
-> For now the game has to be in the default Steam folder. Other Steam library locations are coming.
+> The menu uses your Steam install by default, on any drive. Got another copy? See
+> [More than one install](#installs).
 
 ## Antivirus
 
@@ -108,7 +109,7 @@ When the menu starts, it checks for two things:
 - **New offsets.** Game patches can move the memory locations the menu reads. Offsets for each game
   version live in the [`offsets`](offsets) folder, and the menu picks the one that matches your game.
 
-The launcher finds the game by itself (through Steam) and shows which game version it detected. If
+The launcher shows which game version it detected. If
 you need offsets for a different game version, pick it with the **< >** buttons; **Auto** goes back
 to the detected one.
 
@@ -119,12 +120,27 @@ find them by itself.
 
 </details>
 
+<details id="installs">
+<summary><b>More than one install</b></summary>
+
+<br>
+
+The launcher's **Game** row shows which copy of the game it works with. Steam's copy is the default.
+
+- **Add a copy:** keep the launcher open and start the game from it, or click **Browse** and pick its folder.
+- **Switch:** use the **< >** buttons. Your choice is remembered.
+
+Auto-Start is installed and removed for each copy separately. Your saves and backups are shared,
+because the game keeps one set of saves per Windows user.
+
+</details>
+
 <details>
 <summary><b>Uninstalling</b></summary>
 
 <br>
 
-Open `RefluxMenu.exe` and click **Uninstall**. That removes `version.dll` from the game folder. The
+Open `RefluxMenu.exe` and click **Uninstall**. That removes `version.dll` from the selected game folder. The
 game's own files are never changed.
 
 </details>
